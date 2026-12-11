@@ -1,0 +1,2012 @@
+--==================================================
+-- HYPER X | PREMIUM GAMING INTERFACE  V2.0
+-- Target : Roblox / Delta Executor (Android)
+-- Dev    : KIMINO666O
+-- PART 1/5 : CONFIG / SERVICES / CLEANUP / STATE / THEME / ANIMATION
+--==================================================
+
+--==================== 1. CONFIG ====================
+local CONFIG = {
+    Name = "HYPER X",
+    Edition = "PREMIUM GAMING",
+    Version = "2.0",
+    Developer = "KIMINO666O",
+    Logo = "rbxassetid://121128304512194",
+    Background = "rbxassetid://101567167383890",
+    Discord = "https://discord.gg/G5Qen2n6Q",
+    File = "HyperX_Premium.json",
+    GuiName = "HyperXUI",
+}
+
+--==================== 2. SERVICES ====================
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UIS = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local HttpService = game:GetService("HttpService")
+local Stats, Market
+pcall(function() Stats = game:GetService("Stats") end)
+pcall(function() Market = game:GetService("MarketplaceService") end)
+local Player = Players.LocalPlayer
+
+-- Executor capability check (ห้ามสมมติว่ามีทุกฟังก์ชัน)
+local ENV = _G
+pcall(function()
+    if getgenv then ENV = getgenv() end
+end)
+
+local CAP = {
+    fs = (writefile and readfile and isfile) and true or false,
+    clip = (setclipboard or toclipboard or (syn and syn.write_clipboard)) and true or false,
+    executor = "Unknown",
+}
+pcall(function()
+    if identifyexecutor then
+        local n = identifyexecutor()
+        if n then CAP.executor = tostring(n) end
+    end
+end)
+
+-- ถ้ามีเวอร์ชันเก่าค้างอยู่ ให้ปิดก่อน (กัน UI ซ้อน)
+if ENV.HYPERX_UNLOAD then pcall(ENV.HYPERX_UNLOAD) end
+
+local function candidateParents()
+    local list = {}
+    local ok1, pg = pcall(function()
+        return Player:FindFirstChildOfClass("PlayerGui") or Player:WaitForChild("PlayerGui", 5)
+    end)
+    if ok1 and pg then table.insert(list, pg) end
+    if gethui then
+        local ok2, h = pcall(gethui)
+        if ok2 and h then table.insert(list, h) end
+    end
+    local ok3, cg = pcall(function() return game:GetService("CoreGui") end)
+    if ok3 and cg then table.insert(list, cg) end
+    return list
+end
+
+local PARENTS = candidateParents()
+for _, p in ipairs(PARENTS) do
+    local old = p:FindFirstChild(CONFIG.GuiName)
+    if old then pcall(function() old:Destroy() end) end
+end
+
+--==================== 3. CLEANUP / EVENT MANAGER ====================
+local Alive = true
+local Cleanup = {
+    conns = {},
+    fns = {},
+    tweens = setmetatable({}, {__mode = "k"}),
+    threads = setmetatable({}, {__mode = "k"}),
+}
+local ErrLog = {}
+
+local function Log(msg)
+    table.insert(ErrLog, os.date("%H:%M:%S") .. " " .. tostring(msg))
+    if #ErrLog > 60 then table.remove(ErrLog, 1) end
+    if ENV.HYPERX_DEBUG then print("[HYPERX] " .. tostring(msg)) end
+end
+
+local function Try(name, fn, ...)
+    local ok, e = pcall(fn, ...)
+    if not ok then Log(name .. ": " .. tostring(e)) end
+    return ok
+end
+
+local function Safe(name, fn)
+    return function(...)
+        local ok, e = pcall(fn, ...)
+        if not ok then Log(name .. ": " .. tostring(e)) end
+    end
+end
+
+local function On(signal, fn)
+    local c = signal:Connect(fn)
+    table.insert(Cleanup.conns, c)
+    return c
+end
+
+local function Spawn(fn, ...)
+    local th = task.spawn(fn, ...)
+    Cleanup.threads[th] = true
+    return th
+end
+
+local function OnUnload(fn) table.insert(Cleanup.fns, fn) end
+
+-- ตัวจับเวลากลาง: ใช้ Heartbeat ตัวเดียวสำหรับทุกงานที่ทำซ้ำ
+local Tickers = {}
+local function Every(interval, fn, name)
+    table.insert(Tickers, {i = interval, t = 0, fn = Safe(name or "ticker", fn)})
+end
+On(RunService.Heartbeat, function(dt)
+    for _, k in ipairs(Tickers) do
+        k.t = k.t + dt
+        if k.t >= k.i then
+            local d = k.t
+            k.t = 0
+            k.fn(d)
+        end
+    end
+end)
+
+--==================== 4. STATE MANAGER ====================
+local DEFAULTS = {
+    accentH = 0.980, accentS = 0.833, accentV = 0.890,
+    scale = 1, opacity = 0.18, anim = true, animSpeed = 1, sound = true,
+    compact = false, effects = true, contrast = 0.5,
+    hjOn = false, hjVal = 100, ijOn = false,
+    wsOn = false, wsVal = 32, cvOn = false, cvVal = 0.5,
+}
+
+local State = {v = {}, subs = {}, dirty = false, lastChange = 0, savedAccent = nil}
+for k, v in pairs(DEFAULTS) do State.v[k] = v end
+
+function State.get(k) return State.v[k] end
+
+function State.set(k, val)
+    if State.v[k] == val then return end
+    State.v[k] = val
+    local list = State.subs[k]
+    if list then
+        for _, f in ipairs(list) do Try("state:" .. k, f, val) end
+    end
+    State.dirty = true
+    State.lastChange = os.clock()
+end
+
+function State.sub(k, f)
+    State.subs[k] = State.subs[k] or {}
+    table.insert(State.subs[k], f)
+end
+
+function State.load()
+    if not CAP.fs then return end
+    pcall(function()
+        if isfile(CONFIG.File) then
+            local d = HttpService:JSONDecode(readfile(CONFIG.File))
+            if type(d) == "table" then
+                for k, def in pairs(DEFAULTS) do
+                    if type(d[k]) == type(def) then State.v[k] = d[k] end
+                end
+            end
+        end
+    end)
+    State.v.scale = math.clamp(State.v.scale, 0.7, 1.2)
+    State.v.opacity = math.clamp(State.v.opacity, 0, 0.6)
+    State.v.animSpeed = math.clamp(State.v.animSpeed, 0.5, 2)
+    State.v.contrast = math.clamp(State.v.contrast, 0, 1)
+    State.v.hjVal = math.clamp(State.v.hjVal, 50, 300)
+    State.v.wsVal = math.clamp(State.v.wsVal, 8, 120)
+    State.v.cvVal = math.clamp(State.v.cvVal, 0, 1)
+end
+
+function State.save()
+    if not CAP.fs then return false end
+    State.dirty = false
+    return (pcall(function() writefile(CONFIG.File, HttpService:JSONEncode(State.v)) end))
+end
+
+State.load()
+State.savedAccent = {State.v.accentH, State.v.accentS, State.v.accentV}
+
+Every(1, function()
+    if State.dirty and os.clock() - State.lastChange > 1.5 then State.save() end
+end, "autosave")
+
+--==================== 5. THEME MANAGER ====================
+local BASE = {
+    BG = Color3.fromRGB(9, 10, 13),
+    Surface = Color3.fromRGB(18, 20, 26),
+    Surface2 = Color3.fromRGB(27, 30, 38),
+    Text = Color3.fromRGB(244, 244, 245),
+    Muted = Color3.fromRGB(133, 138, 150),
+    Border = Color3.fromRGB(41, 45, 55),
+    Good = Color3.fromRGB(64, 220, 128),
+    Warn = Color3.fromRGB(255, 190, 60),
+    Bad = Color3.fromRGB(235, 70, 80),
+}
+
+local Theme = {cols = {}, binds = setmetatable({}, {__mode = "k"}), watchers = {}}
+
+function Theme.compute()
+    local a = Color3.fromHSV(State.get("accentH"), State.get("accentS"), State.get("accentV"))
+    Theme.accent = a
+    Theme.cols = {
+        Accent = a,
+        AccentLight = a:Lerp(Color3.new(1, 1, 1), 0.28),
+        AccentDark = a:Lerp(Color3.new(0, 0, 0), 0.55),
+        AccentSoft = BASE.Surface2:Lerp(a, 0.22),
+        Glow = a:Lerp(Color3.new(1, 1, 1), 0.08),
+        Muted = BASE.Muted:Lerp(Color3.new(1, 1, 1), State.get("contrast") * 0.6),
+    }
+end
+
+-- ผูกคุณสมบัติของ Instance กับสีธีม
+function Theme.bind(inst, prop, key)
+    local list = Theme.binds[inst]
+    if not list then
+        list = {}
+        Theme.binds[inst] = list
+    end
+    table.insert(list, {prop, key})
+    inst[prop] = Theme.cols[key]
+end
+
+-- ลงทะเบียนฟังก์ชันที่ต้องทำงานเมื่อสีเปลี่ยน
+function Theme.watch(fn)
+    table.insert(Theme.watchers, fn)
+    Try("theme-watch", fn)
+end
+
+function Theme.apply()
+    Theme.compute()
+    for inst, list in pairs(Theme.binds) do
+        for _, b in ipairs(list) do
+            pcall(function() inst[b[1]] = Theme.cols[b[2]] end)
+        end
+    end
+    for _, fn in ipairs(Theme.watchers) do Try("theme-apply", fn) end
+end
+
+Theme.compute()
+State.sub("contrast", function() Theme.apply() end)
+
+-- อัปเดตสีแบบมีหน่วง (กันกระตุกตอนลากวงล้อสี)
+local themeDirty, themeT = false, 0
+function Theme.request() themeDirty = true end
+Every(0.04, function(dt)
+    if themeDirty then
+        themeDirty = false
+        Theme.apply()
+    end
+end, "theme-apply")
+
+--==================== 6. ANIMATION MANAGER ====================
+local Anim = {}
+
+function Anim.t(obj, time, props, style, dir)
+    local dur = 0.001
+    if State.get("anim") then dur = time / math.max(0.25, State.get("animSpeed")) end
+    local tw = TweenService:Create(obj, TweenInfo.new(dur, style or Enum.EasingStyle.Quart, dir or Enum.EasingDirection.Out), props)
+    Cleanup.tweens[tw] = true
+    tw:Play()
+    return tw
+end
+
+--==================== 7. BASIC BUILDERS ====================
+local function New(class, props, parent)
+    local o = Instance.new(class)
+    for k, v in pairs(props) do o[k] = v end
+    if parent then o.Parent = parent end
+    return o
+end
+
+local function Corner(o, r) return New("UICorner", {CornerRadius = UDim.new(0, r)}, o) end
+
+local function StrokeOf(o, color, th, tr)
+    return New("UIStroke", {Color = color, Thickness = th or 1, Transparency = tr or 0, ApplyStrokeMode = Enum.ApplyStrokeMode.Border}, o)
+end
+
+local function ClampVP()
+    local cam = workspace.CurrentCamera
+    return cam and cam.ViewportSize or Vector2.new(800, 400)
+end
+
+--==================================================
+-- PART 2/5 : ICON MANAGER / UI COMPONENTS
+--==================================================
+local UI = {descs = setmetatable({}, {__mode = "k"})}
+function UI.click() end -- จะถูกแทนที่เมื่อสร้างเสียงใน Part 3
+
+--==================== 8. ICON MANAGER ====================
+-- ไอคอนเวกเตอร์วาดจาก Frame + UIStroke (Roblox เรนเดอร์ SVG ตรงๆ ไม่ได้)
+-- กริด 24x24 : l=เส้น(x1,y1,x2,y2)  c=วงกลมเส้น(cx,cy,d)  d=จุดทึบ(cx,cy,d)  r=สี่เหลี่ยมเส้น(x,y,w,h,radius)
+local Icons = {}
+local PRIM = {
+    home = {{"l", 3, 11.5, 12, 3.5}, {"l", 12, 3.5, 21, 11.5}, {"l", 5.5, 10, 5.5, 20.5}, {"l", 18.5, 10, 18.5, 20.5},
+        {"l", 5.5, 20.5, 18.5, 20.5}, {"l", 10, 20.5, 10, 15}, {"l", 14, 15, 14, 20.5}, {"l", 10, 15, 14, 15}},
+    dashboard = {{"r", 3, 3, 8, 8, 2}, {"r", 13, 3, 8, 5, 2}, {"r", 13, 10, 8, 11, 2}, {"r", 3, 13, 8, 8, 2}},
+    movement = {{"l", 4, 12, 19, 12}, {"l", 14, 6, 20, 12}, {"l", 14, 18, 20, 12}, {"l", 4, 6, 9, 6}, {"l", 4, 18, 9, 18}},
+    players = {{"c", 12, 8, 7}, {"r", 4, 15, 16, 6.5, 3.2}},
+    visual = {{"r", 2.5, 7, 19, 10, 5}, {"c", 12, 12, 5}, {"d", 12, 12, 2}},
+    theme = {{"c", 12, 12, 17}, {"d", 8.5, 10, 3}, {"d", 12, 7.5, 3}, {"d", 15.5, 10, 3}, {"d", 14.5, 15, 3}},
+    credits = {{"r", 3, 5, 18, 14, 3}, {"c", 9, 11, 5}, {"l", 14.5, 10, 18, 10}, {"l", 14.5, 14, 18, 14}, {"l", 6.5, 16, 11.5, 16}},
+    search = {{"c", 10.5, 10.5, 12}, {"l", 15.5, 15.5, 20, 20}},
+    close = {{"l", 6, 6, 18, 18}, {"l", 18, 6, 6, 18}},
+    minimize = {{"l", 6, 12, 18, 12}},
+    back = {{"l", 14.5, 6, 8.5, 12}, {"l", 8.5, 12, 14.5, 18}},
+    reset = {{"c", 12, 12, 14}, {"l", 17, 3.5, 17, 8.5}, {"l", 17, 8.5, 12, 8.5}},
+    check = {{"l", 5, 12.5, 10, 17.5}, {"l", 10, 17.5, 19, 7}},
+    warning = {{"l", 12, 3.5, 21.5, 19.5}, {"l", 21.5, 19.5, 2.5, 19.5}, {"l", 2.5, 19.5, 12, 3.5}, {"l", 12, 9.5, 12, 14}, {"d", 12, 16.8, 1.8}},
+    info = {{"c", 12, 12, 18}, {"d", 12, 7.5, 2}, {"l", 12, 11, 12, 17}},
+    copy = {{"r", 9, 9, 11, 11, 2.5}, {"r", 4, 4, 11, 11, 2.5}},
+    lock = {{"r", 5, 10.5, 14, 10, 3}, {"l", 8, 10.5, 8, 7.5}, {"l", 16, 10.5, 16, 7.5}, {"l", 8, 7.5, 16, 7.5}},
+}
+do
+    local gear = {{"c", 12, 12, 10}}
+    for i = 0, 7 do
+        local a = math.rad(i * 45)
+        gear[#gear + 1] = {"l", 12 + math.sin(a) * 7, 12 - math.cos(a) * 7, 12 + math.sin(a) * 10.5, 12 - math.cos(a) * 10.5}
+    end
+    PRIM.settings = gear
+end
+
+function Icons.create(parent, name, size, colorKey)
+    size = size or 18
+    local prims = PRIM[name] or PRIM.info
+    local k = size / 24
+    local th = math.max(1.4, size / 12)
+    local holder = New("Frame", {
+        Name = "Icon_" .. name, AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+        Size = UDim2.fromOffset(size, size), BackgroundTransparency = 1,
+    }, parent)
+    local fills, strokes = {}, {}
+    local col = BASE.Muted
+    for _, p in ipairs(prims) do
+        local t = p[1]
+        if t == "l" then
+            local dx, dy = (p[4] - p[2]) * k, (p[5] - p[3]) * k
+            local len = math.sqrt(dx * dx + dy * dy)
+            local f = New("Frame", {
+                AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset((p[2] + p[4]) / 2 * k, (p[3] + p[5]) / 2 * k),
+                Size = UDim2.fromOffset(len + th, th), Rotation = math.deg(math.atan2(dy, dx)), BackgroundColor3 = col, BorderSizePixel = 0,
+            }, holder)
+            Corner(f, th)
+            table.insert(fills, f)
+        elseif t == "d" then
+            local d = math.max(2, p[4] * k)
+            local f = New("Frame", {
+                AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(p[2] * k, p[3] * k),
+                Size = UDim2.fromOffset(d, d), BackgroundColor3 = col, BorderSizePixel = 0,
+            }, holder)
+            Corner(f, d)
+            table.insert(fills, f)
+        elseif t == "c" then
+            local d = math.max(2, p[4] * k - th)
+            local f = New("Frame", {
+                AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(p[2] * k, p[3] * k),
+                Size = UDim2.fromOffset(d, d), BackgroundTransparency = 1, BorderSizePixel = 0,
+            }, holder)
+            Corner(f, d)
+            table.insert(strokes, StrokeOf(f, col, th, 0))
+        elseif t == "r" then
+            local w, h = math.max(2, p[4] * k - th), math.max(2, p[5] * k - th)
+            local f = New("Frame", {
+                AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset((p[2] + p[4] / 2) * k, (p[3] + p[5] / 2) * k),
+                Size = UDim2.fromOffset(w, h), BackgroundTransparency = 1, BorderSizePixel = 0,
+            }, holder)
+            Corner(f, (p[6] or 2) * k)
+            table.insert(strokes, StrokeOf(f, col, th, 0))
+        end
+    end
+    local obj = {holder = holder}
+    function obj.setColor(c)
+        for _, f in ipairs(fills) do f.BackgroundColor3 = c end
+        for _, s in ipairs(strokes) do s.Color = c end
+    end
+    if colorKey then
+        Theme.watch(function() obj.setColor(Theme.cols[colorKey] or BASE.Muted) end)
+    end
+    return obj
+end
+
+local function CreateIcon(parent, name, size, colorKey) return Icons.create(parent, name, size, colorKey) end
+
+--==================== 9. UI COMPONENTS ====================
+local Drag = {active = nil}
+
+function Drag.begin(input, onMove, onEnd, scrollFrame)
+    Drag.active = {input = input, move = onMove, done = onEnd, sf = scrollFrame}
+    if scrollFrame then scrollFrame.ScrollingEnabled = false end
+    Try("drag-move", onMove, input)
+end
+
+local function isPress(i)
+    return i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1
+end
+
+On(UIS.InputChanged, function(i)
+    local a = Drag.active
+    if not a then return end
+    local mouseMove = (i.UserInputType == Enum.UserInputType.MouseMovement and a.input.UserInputType == Enum.UserInputType.MouseButton1)
+    if i == a.input or mouseMove then Try("drag-move", a.move, i) end
+end)
+
+On(UIS.InputEnded, function(i)
+    local a = Drag.active
+    if not a then return end
+    local mouseUp = (i.UserInputType == Enum.UserInputType.MouseButton1 and a.input.UserInputType == Enum.UserInputType.MouseButton1)
+    if i == a.input or mouseUp then
+        Drag.active = nil
+        if a.sf then a.sf.ScrollingEnabled = true end
+        if a.done then Try("drag-end", a.done) end
+    end
+end)
+
+local function CreateLabel(parent, p)
+    p = p or {}
+    local l = New("TextLabel", {
+        BackgroundTransparency = 1, BorderSizePixel = 0,
+        Font = p.bold and Enum.Font.GothamBold or Enum.Font.GothamMedium,
+        Text = p.text or "", TextSize = p.size or 12, TextColor3 = p.color or BASE.Text,
+        TextXAlignment = p.align or Enum.TextXAlignment.Left, TextYAlignment = p.yalign or Enum.TextYAlignment.Center,
+        TextWrapped = p.wrap or false, TextTruncate = p.truncate and Enum.TextTruncate.AtEnd or Enum.TextTruncate.None,
+        Size = p.sizeUDim or UDim2.new(1, 0, 0, p.h or 16), Position = p.pos or UDim2.new(),
+        AnchorPoint = p.anchor or Vector2.new(), LayoutOrder = p.order or 0, ZIndex = p.z or 1,
+    }, parent)
+    if p.theme then Theme.bind(l, "TextColor3", p.theme) end
+    if p.muted then Theme.bind(l, "TextColor3", "Muted") end
+    if p.auto then
+        l.AutomaticSize = Enum.AutomaticSize.Y
+        l.Size = UDim2.new(1, 0, 0, 0)
+    end
+    if p.desc then UI.descs[l] = true end
+    return l
+end
+
+local function CreateCard(parent, order, h)
+    local f = New("Frame", {
+        BackgroundColor3 = BASE.Surface, BorderSizePixel = 0, LayoutOrder = order or 0,
+        Size = h and UDim2.new(1, 0, 0, h) or UDim2.new(1, 0, 0, 0),
+    }, parent)
+    if not h then f.AutomaticSize = Enum.AutomaticSize.Y end
+    Corner(f, 14)
+    StrokeOf(f, BASE.Border, 1, 0)
+    return f
+end
+
+local function CreateSection(parent, order, text)
+    local f = New("Frame", {Size = UDim2.new(1, 0, 0, 22), BackgroundTransparency = 1, LayoutOrder = order or 0}, parent)
+    local bar = New("Frame", {Position = UDim2.fromOffset(2, 5), Size = UDim2.fromOffset(3, 13), BorderSizePixel = 0, BackgroundColor3 = BASE.Text}, f)
+    Corner(bar, 3)
+    Theme.bind(bar, "BackgroundColor3", "Accent")
+    CreateLabel(f, {text = text, bold = true, size = 11, theme = "AccentLight", pos = UDim2.fromOffset(12, 0), sizeUDim = UDim2.new(1, -12, 1, 0)})
+    return f
+end
+
+local function CreateButton(parent, text, onClick, o)
+    o = o or {}
+    local h = o.h or 30
+    local style = o.style or "accent"
+    local b = New("TextButton", {
+        Text = text or "", Font = Enum.Font.GothamBold, TextSize = o.textSize or 11, TextColor3 = BASE.Text,
+        AutoButtonColor = false, BorderSizePixel = 0, ClipsDescendants = true, LayoutOrder = o.order or 0,
+        Size = o.size or UDim2.fromOffset(110, h), Position = o.pos or UDim2.new(), AnchorPoint = o.anchor or Vector2.new(),
+        BackgroundColor3 = BASE.Surface2,
+    }, parent)
+    Corner(b, h / 2)
+    if style == "accent" then
+        Theme.bind(b, "BackgroundColor3", "Accent")
+    elseif style == "danger" then
+        b.BackgroundColor3 = BASE.Bad
+    else
+        b.BackgroundColor3 = BASE.Surface2
+        StrokeOf(b, BASE.Border, 1, 0)
+    end
+    local sc = New("UIScale", {Scale = 1}, b)
+    local obj = {btn = b, enabled = true}
+    if o.icon then
+        local holder = New("Frame", {Position = UDim2.fromOffset(12, 0), Size = UDim2.fromOffset(16, h), BackgroundTransparency = 1}, b)
+        obj.icon = Icons.create(holder, o.icon, 14)
+        obj.icon.setColor(BASE.Text)
+        b.TextXAlignment = Enum.TextXAlignment.Center
+        New("UIPadding", {PaddingLeft = UDim.new(0, 14)}, b)
+    end
+    On(b.InputBegan, function(i)
+        if obj.enabled and isPress(i) then Anim.t(sc, 0.08, {Scale = 0.95}) end
+    end)
+    On(b.InputEnded, function(i)
+        if isPress(i) then Anim.t(sc, 0.18, {Scale = 1}, Enum.EasingStyle.Back) end
+    end)
+    On(b.Activated, Safe("button", function()
+        if not obj.enabled then
+            if o.onDisabled then o.onDisabled() end
+            return
+        end
+        UI.click()
+        if onClick then onClick() end
+    end))
+    function obj.setText(t) b.Text = t end
+    function obj.setEnabled(v)
+        obj.enabled = v and true or false
+        b.TextTransparency = obj.enabled and 0 or 0.45
+        if style == "accent" then b.BackgroundTransparency = obj.enabled and 0 or 0.6 end
+    end
+    return obj
+end
+
+local function CreateToggle(parent, order, title, desc, key, onChange)
+    local row = CreateCard(parent, order, 50)
+    CreateLabel(row, {text = title, bold = true, size = 12, pos = UDim2.fromOffset(14, 7), sizeUDim = UDim2.new(1, -82, 0, 17), truncate = true})
+    CreateLabel(row, {text = desc or "", size = 9, muted = true, desc = true, pos = UDim2.fromOffset(14, 26), sizeUDim = UDim2.new(1, -82, 0, 16), truncate = true})
+    local track = New("TextButton", {
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -14, 0.5, 0), Size = UDim2.fromOffset(44, 24),
+        BackgroundColor3 = BASE.Surface2, Text = "", AutoButtonColor = false, BorderSizePixel = 0,
+    }, row)
+    Corner(track, 12)
+    StrokeOf(track, BASE.Border, 1, 0)
+    local knob = New("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 3, 0.5, 0), Size = UDim2.fromOffset(18, 18), BackgroundColor3 = BASE.Text, BorderSizePixel = 0}, track)
+    Corner(knob, 18)
+    local function draw(anim)
+        local on = State.get(key) and true or false
+        local pos = on and UDim2.new(1, -21, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)
+        local col = on and Theme.cols.Accent or BASE.Surface2
+        if anim then
+            Anim.t(knob, 0.2, {Position = pos}, Enum.EasingStyle.Back)
+            Anim.t(track, 0.2, {BackgroundColor3 = col})
+        else
+            knob.Position = pos
+            track.BackgroundColor3 = col
+        end
+    end
+    Theme.watch(function() draw(false) end)
+    State.sub(key, function() draw(true) end)
+    On(track.Activated, Safe("toggle", function()
+        UI.click()
+        State.set(key, not State.get(key))
+        if onChange then onChange(State.get(key)) end
+    end))
+    return row
+end
+
+local function CreateSlider(parent, order, title, lo, hi, step, key, fmt, scrollFrame, onDone)
+    local row = CreateCard(parent, order, 56)
+    CreateLabel(row, {text = title, bold = true, size = 12, pos = UDim2.fromOffset(14, 6), sizeUDim = UDim2.new(1, -110, 0, 17), truncate = true})
+    local vl = CreateLabel(row, {bold = true, size = 12, theme = "AccentLight", align = Enum.TextXAlignment.Right, anchor = Vector2.new(1, 0), pos = UDim2.new(1, -14, 0, 6), sizeUDim = UDim2.fromOffset(96, 17)})
+    local track = New("Frame", {Position = UDim2.new(0, 14, 0, 38), Size = UDim2.new(1, -28, 0, 6), BackgroundColor3 = BASE.Surface2, BorderSizePixel = 0}, row)
+    Corner(track, 3)
+    local fill = New("Frame", {Size = UDim2.fromScale(0, 1), BorderSizePixel = 0, BackgroundColor3 = BASE.Text}, track)
+    Corner(fill, 3)
+    Theme.bind(fill, "BackgroundColor3", "Accent")
+    local knob = New("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(16, 16), BackgroundColor3 = BASE.Text, BorderSizePixel = 0}, track)
+    Corner(knob, 16)
+    local ks = StrokeOf(knob, BASE.Text, 2, 0)
+    Theme.bind(ks, "Color", "AccentLight")
+    local hit = New("TextButton", {Position = UDim2.new(0, 6, 0, 24), Size = UDim2.new(1, -12, 0, 30), BackgroundTransparency = 1, Text = ""}, row)
+    local function draw()
+        local v = State.get(key)
+        local a = math.clamp((v - lo) / (hi - lo), 0, 1)
+        fill.Size = UDim2.fromScale(a, 1)
+        knob.Position = UDim2.fromScale(a, 0.5)
+        vl.Text = fmt and fmt(v) or tostring(v)
+    end
+    State.sub(key, draw)
+    draw()
+    local function fromInput(i)
+        local a = math.clamp((i.Position.X - track.AbsolutePosition.X) / math.max(track.AbsoluteSize.X, 1), 0, 1)
+        local v = math.clamp(math.floor((lo + (hi - lo) * a) / step + 0.5) * step, lo, hi)
+        State.set(key, math.floor(v * 1000 + 0.5) / 1000)
+    end
+    On(hit.InputBegan, function(i)
+        if isPress(i) then
+            Drag.begin(i, fromInput, function()
+                if onDone then onDone(State.get(key)) end
+            end, scrollFrame)
+        end
+    end)
+    return row
+end
+
+local function CreateSearchBar(parent, order, placeholder, onChange)
+    local f = New("Frame", {Size = UDim2.new(1, 0, 0, 38), BackgroundColor3 = BASE.Surface2, BorderSizePixel = 0, LayoutOrder = order or 0}, parent)
+    Corner(f, 19)
+    local st = StrokeOf(f, BASE.Border, 1, 0)
+    local ih = New("Frame", {Position = UDim2.fromOffset(10, 0), Size = UDim2.fromOffset(22, 38), BackgroundTransparency = 1}, f)
+    Icons.create(ih, "search", 16).setColor(BASE.Muted)
+    local box = New("TextBox", {
+        Position = UDim2.fromOffset(38, 0), Size = UDim2.new(1, -78, 1, 0), BackgroundTransparency = 1, Text = "",
+        PlaceholderText = placeholder or "Search...", PlaceholderColor3 = BASE.Muted, TextColor3 = BASE.Text,
+        Font = Enum.Font.GothamMedium, TextSize = 12, TextXAlignment = Enum.TextXAlignment.Left, ClearTextOnFocus = false,
+    }, f)
+    local clear = New("TextButton", {
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -8, 0.5, 0), Size = UDim2.fromOffset(24, 24),
+        BackgroundColor3 = BASE.Border, Text = "", AutoButtonColor = false, BorderSizePixel = 0, Visible = false,
+    }, f)
+    Corner(clear, 12)
+    Icons.create(clear, "close", 12).setColor(BASE.Text)
+    On(box:GetPropertyChangedSignal("Text"), Safe("search", function()
+        clear.Visible = box.Text ~= ""
+        if onChange then onChange(box.Text) end
+    end))
+    On(box.Focused, function() Anim.t(st, 0.15, {Color = Theme.cols.Accent}) end)
+    On(box.FocusLost, function() Anim.t(st, 0.15, {Color = BASE.Border}) end)
+    On(clear.Activated, function() box.Text = "" end)
+    return {frame = f, box = box}
+end
+
+-- แจ้งเตือน (Toast) แบบเข้าคิว
+local ToastQ, ToastBusy = {}, false
+local function CreateNotification(title, message, kind)
+    if not Alive then return end
+    table.insert(ToastQ, {title or "", message or "", kind or "info"})
+    if #ToastQ > 4 then table.remove(ToastQ, 1) end
+    if ToastBusy then return end
+    ToastBusy = true
+    Spawn(function()
+        while #ToastQ > 0 and Alive do
+            local it = table.remove(ToastQ, 1)
+            Try("toast", function()
+                local gui = UI.Gui
+                if not gui then return end
+                local col = (it[3] == "success" and BASE.Good) or (it[3] == "warn" and BASE.Warn) or (it[3] == "error" and BASE.Bad) or Theme.cols.AccentLight
+                local t = New("Frame", {
+                    AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, -70), Size = UDim2.fromOffset(300, 50),
+                    BackgroundColor3 = BASE.Surface2, BorderSizePixel = 0, ZIndex = 300,
+                }, gui)
+                Corner(t, 16)
+                StrokeOf(t, col, 1.2, 0.2)
+                local bar = New("Frame", {Position = UDim2.fromOffset(0, 10), Size = UDim2.new(0, 3, 1, -20), BackgroundColor3 = col, BorderSizePixel = 0, ZIndex = 301}, t)
+                Corner(bar, 3)
+                CreateLabel(t, {text = it[1], bold = true, size = 12, z = 301, truncate = true, pos = UDim2.fromOffset(16, 6), sizeUDim = UDim2.new(1, -26, 0, 16)})
+                CreateLabel(t, {text = it[2], size = 10, z = 301, truncate = true, color = BASE.Muted, pos = UDim2.fromOffset(16, 25), sizeUDim = UDim2.new(1, -26, 0, 16)})
+                local prog = New("Frame", {AnchorPoint = Vector2.new(0, 1), Position = UDim2.fromScale(0, 1), Size = UDim2.new(1, 0, 0, 2), BackgroundColor3 = col, BorderSizePixel = 0, ZIndex = 301}, t)
+                Anim.t(t, 0.35, {Position = UDim2.new(0.5, 0, 0, 12)}, Enum.EasingStyle.Back)
+                Anim.t(prog, 2.4, {Size = UDim2.new(0, 0, 0, 2)}, Enum.EasingStyle.Linear)
+                task.wait(2.5)
+                if Alive then
+                    Anim.t(t, 0.25, {Position = UDim2.new(0.5, 0, 0, -70)})
+                    task.wait(0.28)
+                end
+                t:Destroy()
+            end)
+        end
+        ToastBusy = false
+    end)
+end
+
+--==================================================
+-- PART 3/5 : MAIN INTERFACE SHELL (Window / Header / Nav / Pages / Floating button)
+--==================================================
+
+--==================== 10. MAIN INTERFACE ====================
+local Gui
+for _, parent in ipairs(PARENTS) do
+    local ok, g = pcall(function()
+        return New("ScreenGui", {
+            Name = CONFIG.GuiName, ResetOnSpawn = false, IgnoreGuiInset = true,
+            ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 999,
+        }, parent)
+    end)
+    if ok and g then
+        Gui = g
+        break
+    end
+end
+assert(Gui, "HYPER X: ไม่พบตำแหน่งสำหรับสร้าง UI")
+pcall(function() Gui.ScreenInsets = Enum.ScreenInsets.None end)
+UI.Gui = Gui
+
+local Holder = New("Frame", {
+    Name = "Holder", AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.fromOffset(500, 300), BackgroundTransparency = 1, Visible = false,
+}, Gui)
+local HolderScale = New("UIScale", {Scale = 1}, Holder)
+
+local Window = New("Frame", {
+    Name = "Window", Size = UDim2.fromScale(1, 1), BackgroundColor3 = BASE.BG, BorderSizePixel = 0, ClipsDescendants = true,
+}, Holder)
+Corner(Window, 22)
+local WinStroke = StrokeOf(Window, BASE.Border, 2.5, 0)
+local WinGrad = New("UIGradient", {Rotation = 0}, WinStroke)
+Theme.watch(function()
+    WinGrad.Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, Theme.cols.AccentLight),
+        ColorSequenceKeypoint.new(0.5, Theme.cols.AccentDark),
+        ColorSequenceKeypoint.new(1, Theme.cols.AccentLight),
+    })
+end)
+local WinScale = New("UIScale", {Scale = 1}, Window)
+
+local BgImg = New("ImageLabel", {
+    Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Image = CONFIG.Background,
+    ImageTransparency = 0.9, ScaleType = Enum.ScaleType.Crop,
+}, Window)
+Corner(BgImg, 22)
+
+-- ลายตกแต่ง (เส้นเฉียง + มุม) : ปิดได้ที่ Visual > Visual Effects
+local FxItems = {}
+local function Fx(props, accent, key)
+    local f = New("Frame", props, Window)
+    f.BorderSizePixel = 0
+    Theme.bind(f, "BackgroundColor3", key or "Accent")
+    table.insert(FxItems, f)
+    return f
+end
+Fx({AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -30, 0, 64), Size = UDim2.fromOffset(300, 16), Rotation = -35, BackgroundTransparency = 0.9}, true, "Accent")
+Fx({AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -52, 0, 70), Size = UDim2.fromOffset(300, 2), Rotation = -35, BackgroundTransparency = 0.45}, true, "AccentLight")
+Fx({AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(1, -4, 0, 70), Size = UDim2.fromOffset(300, 1), Rotation = -35, BackgroundTransparency = 0.6}, true, "Accent")
+Fx({AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 12, 1, -6), Size = UDim2.fromOffset(18, 2), BackgroundTransparency = 0.1}, true, "Accent")
+Fx({AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 12, 1, -6), Size = UDim2.fromOffset(2, 18), BackgroundTransparency = 0.1}, true, "Accent")
+Fx({AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -12, 1, -6), Size = UDim2.fromOffset(18, 2), BackgroundTransparency = 0.1}, true, "Accent")
+Fx({AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -12, 1, -6), Size = UDim2.fromOffset(2, 18), BackgroundTransparency = 0.1}, true, "Accent")
+
+-- Header
+local Header = New("Frame", {
+    Name = "Header", Position = UDim2.fromOffset(10, 8), Size = UDim2.new(1, -20, 0, 40),
+    BackgroundColor3 = BASE.Surface, BorderSizePixel = 0,
+}, Window)
+Corner(Header, 16)
+StrokeOf(Header, BASE.Border, 1, 0)
+New("ImageLabel", {Position = UDim2.fromOffset(8, 6), Size = UDim2.fromOffset(28, 28), BackgroundTransparency = 1, Image = CONFIG.Logo, ScaleType = Enum.ScaleType.Fit}, Header)
+CreateLabel(Header, {text = CONFIG.Name, bold = true, size = 15, pos = UDim2.fromOffset(44, 4), sizeUDim = UDim2.new(1, -190, 0, 18)})
+CreateLabel(Header, {text = CONFIG.Edition, bold = true, size = 8, theme = "AccentLight", pos = UDim2.fromOffset(45, 22), sizeUDim = UDim2.new(1, -190, 0, 12)})
+
+local StatusPill = New("Frame", {
+    AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -78, 0.5, 0), Size = UDim2.fromOffset(72, 22),
+    BackgroundColor3 = BASE.Surface2, BorderSizePixel = 0,
+}, Header)
+Corner(StatusPill, 11)
+local Dot = New("Frame", {AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 9, 0.5, 0), Size = UDim2.fromOffset(7, 7), BackgroundColor3 = BASE.Good, BorderSizePixel = 0}, StatusPill)
+Corner(Dot, 7)
+CreateLabel(StatusPill, {text = "READY", bold = true, size = 9, pos = UDim2.fromOffset(22, 0), sizeUDim = UDim2.new(1, -24, 1, 0)})
+Spawn(function()
+    while Alive do
+        Anim.t(Dot, 0.9, {BackgroundTransparency = 0.7}, Enum.EasingStyle.Sine)
+        task.wait(0.95)
+        Anim.t(Dot, 0.9, {BackgroundTransparency = 0}, Enum.EasingStyle.Sine)
+        task.wait(0.95)
+    end
+end)
+
+local function HeaderButton(offsetX, icon, fn)
+    local b = New("TextButton", {
+        AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, offsetX, 0.5, 0), Size = UDim2.fromOffset(28, 28),
+        BackgroundColor3 = BASE.Surface2, Text = "", AutoButtonColor = false, BorderSizePixel = 0,
+    }, Header)
+    Corner(b, 14)
+    StrokeOf(b, BASE.Border, 1, 0)
+    local ic = Icons.create(b, icon, 14)
+    ic.setColor(BASE.Text)
+    local sc = New("UIScale", {Scale = 1}, b)
+    On(b.InputBegan, function(i) if isPress(i) then Anim.t(sc, 0.08, {Scale = 0.88}) end end)
+    On(b.InputEnded, function(i) if isPress(i) then Anim.t(sc, 0.18, {Scale = 1}, Enum.EasingStyle.Back) end end)
+    On(b.Activated, Safe("header-btn", function()
+        UI.click()
+        fn()
+    end))
+    return b
+end
+
+local HLine = New("Frame", {Position = UDim2.fromOffset(14, 51), Size = UDim2.new(1, -28, 0, 1), BorderSizePixel = 0, BackgroundColor3 = BASE.Text}, Window)
+Theme.bind(HLine, "BackgroundColor3", "Accent")
+New("UIGradient", {Transparency = NumberSequence.new({
+    NumberSequenceKeypoint.new(0, 1), NumberSequenceKeypoint.new(0.5, 0.2), NumberSequenceKeypoint.new(1, 1),
+})}, HLine)
+
+-- Navigation (เมนูลอย) / Content / Footer
+local NavPanel = New("Frame", {Name = "Nav", BackgroundColor3 = BASE.Surface, BorderSizePixel = 0, Size = UDim2.fromOffset(62, 200)}, Window)
+Corner(NavPanel, 18)
+StrokeOf(NavPanel, BASE.Border, 1, 0)
+local NavScroll = New("ScrollingFrame", {
+    Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 0,
+    CanvasSize = UDim2.new(), ScrollingDirection = Enum.ScrollingDirection.Y,
+}, NavPanel)
+local NavIndicator = New("Frame", {Size = UDim2.fromOffset(3, 22), BorderSizePixel = 0, BackgroundColor3 = BASE.Text, ZIndex = 5}, NavScroll)
+Corner(NavIndicator, 3)
+Theme.bind(NavIndicator, "BackgroundColor3", "AccentLight")
+
+local ContentPanel = New("Frame", {
+    Name = "Content", BackgroundColor3 = BASE.BG, BackgroundTransparency = 0.3, BorderSizePixel = 0,
+    Size = UDim2.fromOffset(300, 200), ClipsDescendants = true,
+}, Window)
+Corner(ContentPanel, 16)
+StrokeOf(ContentPanel, BASE.Border, 1, 0.3)
+local PageHost = New("Frame", {Position = UDim2.fromOffset(8, 8), Size = UDim2.new(1, -16, 1, -16), BackgroundTransparency = 1, ClipsDescendants = true}, ContentPanel)
+local Veil = New("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = BASE.BG, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 50}, PageHost)
+
+local Footer = New("Frame", {Name = "Footer", BackgroundColor3 = BASE.Surface, BackgroundTransparency = 0.2, BorderSizePixel = 0, Size = UDim2.fromOffset(300, 22)}, Window)
+Corner(Footer, 11)
+local FooterText = CreateLabel(Footer, {
+    text = CONFIG.Name .. "  |  V" .. CONFIG.Version .. "  |  Status: Ready  |  Dev: " .. CONFIG.Developer,
+    size = 9, muted = true, truncate = true, pos = UDim2.fromOffset(12, 0), sizeUDim = UDim2.new(1, -70, 1, 0),
+})
+CreateLabel(Footer, {text = "V" .. CONFIG.Version, bold = true, size = 9, theme = "AccentLight", align = Enum.TextXAlignment.Right, anchor = Vector2.new(1, 0), pos = UDim2.new(1, -12, 0, 0), sizeUDim = UDim2.fromOffset(50, 22)})
+
+local Cover = New("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = BASE.BG, BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 200}, Window)
+Corner(Cover, 22)
+
+--==================== 11. PAGE MANAGER ====================
+local PAGES = {
+    {id = "home", label = "HOME", icon = "home"},
+    {id = "movement", label = "MOVEMENT", icon = "movement"},
+    {id = "players", label = "PLAYERS", icon = "players"},
+    {id = "visual", label = "VISUAL", icon = "visual"},
+    {id = "theme", label = "THEME", icon = "theme"},
+    {id = "settings", label = "SETTINGS", icon = "settings"},
+    {id = "credits", label = "CREDITS", icon = "credits"},
+}
+local Pages = {}
+UI.onShow = {}
+local Active = "home"
+local Layout = {w = 500, h = 300, portrait = false}
+local Minimized = false
+
+local function idxOf(id)
+    for i, p in ipairs(PAGES) do
+        if p.id == id then return i end
+    end
+    return 1
+end
+
+local function NewPage(id)
+    local p = New("ScrollingFrame", {
+        Name = "Page_" .. id, Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, BorderSizePixel = 0,
+        CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y, ScrollBarThickness = 3,
+        ScrollingDirection = Enum.ScrollingDirection.Y, Visible = false, Active = true,
+        ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
+    }, PageHost)
+    Theme.bind(p, "ScrollBarImageColor3", "Accent")
+    New("UIListLayout", {Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder}, p)
+    New("UIPadding", {PaddingRight = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8), PaddingTop = UDim.new(0, 2)}, p)
+    Pages[id] = p
+    return p
+end
+
+-- สร้างหน้าแบบปลอดภัย: ถ้าหน้าไหนพัง หน้าอื่นยังใช้ได้
+local function BuildPage(id, builder)
+    local page = NewPage(id)
+    local ok, e = pcall(builder, page)
+    if not ok then
+        Log("page " .. id .. ": " .. tostring(e))
+        local c = CreateCard(page, 1, 60)
+        CreateLabel(c, {text = "หน้านี้โหลดไม่สำเร็จ: " .. tostring(e), size = 10, color = BASE.Bad, wrap = true, pos = UDim2.fromOffset(12, 6), sizeUDim = UDim2.new(1, -24, 1, -12)})
+    end
+    return page
+end
+
+-- ปุ่มเมนู
+local NavBtns = {}
+for i, p in ipairs(PAGES) do
+    local b = New("TextButton", {
+        Name = p.id, Text = "", AutoButtonColor = false, BackgroundColor3 = BASE.Surface2, BackgroundTransparency = 1,
+        BorderSizePixel = 0, Size = UDim2.fromOffset(52, 46),
+    }, NavScroll)
+    Corner(b, 14)
+    local ih = New("Frame", {AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 6), Size = UDim2.fromOffset(20, 20), BackgroundTransparency = 1}, b)
+    local ic = Icons.create(ih, p.icon, 18)
+    local lb = CreateLabel(b, {text = p.label, bold = true, size = 7, align = Enum.TextXAlignment.Center, anchor = Vector2.new(0.5, 1), pos = UDim2.new(0.5, 0, 1, -4), sizeUDim = UDim2.new(1, -2, 0, 10)})
+    NavBtns[i] = {btn = b, icon = ic, label = lb}
+    On(b.Activated, Safe("nav", function()
+        UI.click()
+        Spawn(UI.goto, p.id)
+    end))
+end
+
+local function paintNav(animate)
+    for i, p in ipairs(PAGES) do
+        local n = NavBtns[i]
+        local on = (p.id == Active)
+        local c = on and Theme.cols.AccentLight or BASE.Muted
+        n.icon.setColor(c)
+        n.label.TextColor3 = c
+        if animate then
+            Anim.t(n.btn, 0.2, {BackgroundTransparency = on and 0.15 or 1, BackgroundColor3 = on and Theme.cols.AccentSoft or BASE.Surface2})
+        else
+            n.btn.BackgroundTransparency = on and 0.15 or 1
+            n.btn.BackgroundColor3 = on and Theme.cols.AccentSoft or BASE.Surface2
+        end
+    end
+    local i = idxOf(Active)
+    local pos
+    if Layout.portrait then
+        local iw = Layout.itemW or 50
+        pos = UDim2.fromOffset((i - 1) * iw + iw / 2 - 11, (Layout.navT or 54) - 7)
+    else
+        pos = UDim2.fromOffset(1, (i - 1) * 50 + 12)
+    end
+    if animate then Anim.t(NavIndicator, 0.28, {Position = pos}, Enum.EasingStyle.Back) else NavIndicator.Position = pos end
+end
+Theme.watch(function() paintNav(false) end)
+
+--==================== Layout (Responsive / Safe Area) ====================
+function Layout.apply(animate)
+    local vp = ClampVP()
+    local compact = State.get("compact")
+    local sc = State.get("scale") * (compact and 0.9 or 1)
+    HolderScale.Scale = sc
+    local aw, ah = vp.X / sc, vp.Y / sc
+    local portrait = vp.X < vp.Y
+    local w = math.max(280, math.min(aw * 0.88, portrait and 480 or 780))
+    local h = math.max(230, math.min(ah * 0.75, portrait and 600 or 430))
+    Layout.w, Layout.h, Layout.portrait = w, h, portrait
+
+    local top, foot = 56, 34
+    local navT = portrait and 54 or 62
+    Layout.navT = navT
+    local size = UDim2.fromOffset(w, Minimized and 58 or h)
+    if animate then Anim.t(Holder, 0.28, {Size = size}, Enum.EasingStyle.Back) else Holder.Size = size end
+
+    Footer.Position = UDim2.fromOffset(10, h - 30)
+    Footer.Size = UDim2.fromOffset(w - 20, 22)
+
+    if portrait then
+        NavPanel.Position = UDim2.fromOffset(10, h - foot - navT)
+        NavPanel.Size = UDim2.fromOffset(w - 20, navT)
+        ContentPanel.Position = UDim2.fromOffset(10, top)
+        ContentPanel.Size = UDim2.fromOffset(w - 20, math.max(80, h - top - foot - navT - 6))
+        local iw = math.max(46, (w - 24) / #PAGES)
+        Layout.itemW = iw
+        NavScroll.ScrollingDirection = Enum.ScrollingDirection.X
+        NavScroll.CanvasSize = UDim2.fromOffset(iw * #PAGES, 0)
+        for i, n in ipairs(NavBtns) do
+            n.btn.Size = UDim2.fromOffset(iw - 2, navT - 10)
+            n.btn.Position = UDim2.fromOffset((i - 1) * iw + 1, 3)
+        end
+    else
+        NavPanel.Position = UDim2.fromOffset(10, top)
+        NavPanel.Size = UDim2.fromOffset(navT, h - top - foot)
+        ContentPanel.Position = UDim2.fromOffset(10 + navT + 8, top)
+        ContentPanel.Size = UDim2.fromOffset(w - 20 - navT - 8, h - top - foot)
+        NavScroll.ScrollingDirection = Enum.ScrollingDirection.Y
+        NavScroll.CanvasSize = UDim2.fromOffset(0, #PAGES * 50 + 8)
+        for i, n in ipairs(NavBtns) do
+            n.btn.Size = UDim2.fromOffset(navT - 12, 46)
+            n.btn.Position = UDim2.fromOffset(7, (i - 1) * 50 + 4)
+        end
+    end
+    NavIndicator.Size = portrait and UDim2.fromOffset(22, 3) or UDim2.fromOffset(3, 22)
+    paintNav(false)
+end
+
+function UI.goto(id)
+    if UI.busy or not Pages[id] or id == Active or not Alive then return end
+    UI.busy = true
+    local old, new = Pages[Active], Pages[id]
+    local dir = (idxOf(id) > idxOf(Active)) and 1 or -1
+    Active = id
+    paintNav(true)
+    Anim.t(Veil, 0.12, {BackgroundTransparency = 0.2})
+    Anim.t(old, 0.12, {Position = UDim2.fromOffset(0, -12 * dir)})
+    task.wait(0.13)
+    old.Visible = false
+    old.Position = UDim2.new()
+    new.Position = UDim2.fromOffset(0, 12 * dir)
+    new.Visible = true
+    if UI.onShow[id] then Try("onShow", UI.onShow[id]) end
+    Anim.t(new, 0.22, {Position = UDim2.new()}, Enum.EasingStyle.Back)
+    Anim.t(Veil, 0.22, {BackgroundTransparency = 1})
+    task.wait(0.15)
+    UI.busy = false
+end
+
+--==================== เปิด / ปิด / ย่อ ====================
+UI.open = false
+local OpenBusy = false
+
+function UI.setOpen(v)
+    if OpenBusy or not Alive or v == UI.open then return end
+    OpenBusy = true
+    UI.open = v
+    if v then
+        Holder.Visible = true
+        WinScale.Scale = 0.9
+        Window.Position = UDim2.fromOffset(0, 14)
+        Cover.BackgroundTransparency = 0
+        Anim.t(Cover, 0.3, {BackgroundTransparency = 1})
+        Anim.t(WinScale, 0.3, {Scale = 1}, Enum.EasingStyle.Back)
+        Anim.t(Window, 0.3, {Position = UDim2.new()})
+        task.wait(0.32)
+    else
+        Anim.t(Cover, 0.18, {BackgroundTransparency = 0})
+        Anim.t(WinScale, 0.18, {Scale = 0.92})
+        task.wait(0.2)
+        Holder.Visible = false
+    end
+    OpenBusy = false
+end
+
+function UI.setMin(v)
+    Minimized = v and true or false
+    Layout.apply(true)
+end
+
+HeaderButton(-42, "minimize", function() UI.setMin(not Minimized) end)
+HeaderButton(-8, "close", function() Spawn(UI.setOpen, false) end)
+
+-- หน้าต่างยืนยัน
+function UI.confirm(title, msg, onYes)
+    local ov = New("Frame", {Size = UDim2.fromScale(1, 1), BackgroundColor3 = BASE.BG, BackgroundTransparency = 0.25, BorderSizePixel = 0, ZIndex = 250, Active = true}, Window)
+    Corner(ov, 22)
+    local card = New("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(280, 134), BackgroundColor3 = BASE.Surface2, BorderSizePixel = 0}, ov)
+    Corner(card, 18)
+    local st = StrokeOf(card, BASE.Border, 2, 0)
+    Theme.bind(st, "Color", "Accent")
+    CreateLabel(card, {text = title, bold = true, size = 14, theme = "AccentLight", pos = UDim2.fromOffset(16, 12), sizeUDim = UDim2.new(1, -32, 0, 20)})
+    CreateLabel(card, {text = msg, size = 11, muted = true, wrap = true, yalign = Enum.TextYAlignment.Top, pos = UDim2.fromOffset(16, 36), sizeUDim = UDim2.new(1, -32, 0, 42)})
+    CreateButton(card, "ยกเลิก", function() ov:Destroy() end, {style = "ghost", size = UDim2.fromOffset(118, 30), pos = UDim2.new(0, 16, 1, -42)})
+    CreateButton(card, "ยืนยัน", function()
+        ov:Destroy()
+        if onYes then onYes() end
+    end, {size = UDim2.fromOffset(118, 30), pos = UDim2.new(1, -134, 1, -42)})
+end
+
+-- เสียงคลิก
+do
+    local snd = New("Sound", {SoundId = "rbxasset://sounds/button.wav", Volume = 0.35}, Gui)
+    function UI.click()
+        if State.get("sound") then pcall(function() snd:Play() end) end
+    end
+end
+
+-- ปุ่มเปิดเมนูลอย (ลากแล้วติดนิ้ว: คำนวณจากระยะที่นิ้วขยับเท่านั้น)
+do
+    local SZ = 50
+    local btn = New("TextButton", {
+        Name = "FloatingToggle", Position = UDim2.fromOffset(14, math.floor(ClampVP().Y * 0.4)), Size = UDim2.fromOffset(SZ, SZ),
+        BackgroundColor3 = BASE.BG, Text = "", AutoButtonColor = false, BorderSizePixel = 0, ZIndex = 20,
+    }, Gui)
+    Corner(btn, SZ)
+    local st = StrokeOf(btn, BASE.Border, 2.5, 0)
+    Theme.bind(st, "Color", "Accent")
+    local sc = New("UIScale", {Scale = 1}, btn)
+    local pulse = New("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(54, 54), BackgroundTransparency = 1, BorderSizePixel = 0, ZIndex = 19}, btn)
+    Corner(pulse, 60)
+    local ps = StrokeOf(pulse, BASE.Border, 2, 0.4)
+    Theme.bind(ps, "Color", "AccentLight")
+    Spawn(function()
+        while Alive do
+            pulse.Size = UDim2.fromOffset(54, 54)
+            ps.Transparency = 0.4
+            Anim.t(pulse, 1.4, {Size = UDim2.fromOffset(80, 80)}, Enum.EasingStyle.Quad)
+            Anim.t(ps, 1.4, {Transparency = 1}, Enum.EasingStyle.Quad)
+            task.wait(1.6)
+        end
+    end)
+    New("ImageLabel", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(40, 40), BackgroundTransparency = 1, Image = CONFIG.Logo, ScaleType = Enum.ScaleType.Fit, ZIndex = 21}, btn)
+    UI.Toggle = btn
+
+    local function clampPos(x, y)
+        local vp = ClampVP()
+        return math.clamp(x, 0, math.max(0, vp.X - SZ)), math.clamp(y, 0, math.max(0, vp.Y - SZ))
+    end
+
+    local drag, start, origin, moved
+    On(btn.InputBegan, function(i)
+        if isPress(i) then
+            drag, moved = i, false
+            start = i.Position
+            origin = Vector2.new(btn.Position.X.Offset, btn.Position.Y.Offset)
+            Anim.t(sc, 0.1, {Scale = 0.9})
+        end
+    end)
+    On(UIS.InputChanged, function(i)
+        if not drag then return end
+        if i == drag or (drag.UserInputType == Enum.UserInputType.MouseButton1 and i.UserInputType == Enum.UserInputType.MouseMovement) then
+            local d = i.Position - start
+            if d.Magnitude > 6 then moved = true end
+            if d.Magnitude > 3 then
+                local x, y = clampPos(origin.X + d.X, origin.Y + d.Y)
+                btn.Position = UDim2.fromOffset(x, y)
+            end
+        end
+    end)
+    On(UIS.InputEnded, function(i)
+        if not drag then return end
+        if i == drag or (drag.UserInputType == Enum.UserInputType.MouseButton1 and i.UserInputType == Enum.UserInputType.MouseButton1) then
+            drag = nil
+            Anim.t(sc, 0.2, {Scale = 1}, Enum.EasingStyle.Back)
+            if not moved then
+                UI.click()
+                Spawn(UI.setOpen, not UI.open)
+            end
+        end
+    end)
+    local cam = workspace.CurrentCamera
+    if cam then
+        On(cam:GetPropertyChangedSignal("ViewportSize"), function()
+            local x, y = clampPos(btn.Position.X.Offset, btn.Position.Y.Offset)
+            btn.Position = UDim2.fromOffset(x, y)
+            Layout.apply(false)
+        end)
+    end
+end
+
+-- ผูกค่า State เข้ากับตัว Interface
+State.sub("scale", function() Layout.apply(false) end)
+State.sub("compact", function(v)
+    Layout.apply(false)
+    for l in pairs(UI.descs) do
+        if l.Parent then l.Visible = not v end
+    end
+end)
+State.sub("opacity", function(v)
+    Window.BackgroundTransparency = v
+    BgImg.ImageTransparency = 0.9 + v * 0.1
+end)
+State.sub("effects", function(v)
+    for _, f in ipairs(FxItems) do f.Visible = v end
+end)
+Window.BackgroundTransparency = State.get("opacity")
+for _, f in ipairs(FxItems) do f.Visible = State.get("effects") end
+
+Every(0.05, function()
+    if UI.open and State.get("effects") then WinGrad.Rotation = (WinGrad.Rotation + 3) % 360 end
+end, "border-spin")
+
+Layout.apply(false)
+
+--==================================================
+-- PART 4/5 : PAGES  (HOME / MOVEMENT / PLAYERS / VISUAL)
+--==================================================
+
+local function PageVisible(id)
+    return UI.open and Active == id and Pages[id] ~= nil and Pages[id].Visible
+end
+
+local function trim(s)
+    s = tostring(s or "")
+    s = s:gsub("^%s+", "")
+    s = s:gsub("%s+$", "")
+    return s
+end
+
+local function Copy(text, label)
+    local clip = setclipboard or toclipboard or (syn and syn.write_clipboard)
+    if clip then
+        local ok = pcall(clip, text)
+        if ok then
+            CreateNotification("คัดลอกแล้ว", label .. " ถูกคัดลอกไปยังคลิปบอร์ด", "success")
+            return
+        end
+    end
+    CreateNotification("คัดลอกไม่ได้", "ตัวรันสคริปต์ไม่รองรับ Clipboard: " .. text, "warn")
+end
+
+local function HexOf(c)
+    return string.format("#%02X%02X%02X", math.floor(c.R * 255 + 0.5), math.floor(c.G * 255 + 0.5), math.floor(c.B * 255 + 0.5))
+end
+
+-- ข้อมูลที่อ่านได้จริงจาก Client
+local FPS = 60
+On(RunService.Heartbeat, function(dt)
+    FPS = FPS + (1 / math.max(dt, 0.001) - FPS) * 0.08
+end)
+
+local function GetPing()
+    local ok, v = pcall(function() return Stats.Network.ServerStatsItem["Data Ping"]:GetValue() end)
+    if ok and v then return math.floor(v + 0.5) end
+    return nil
+end
+
+local GameName = game.Name ~= "" and game.Name or "Unknown"
+Spawn(function()
+    if not Market then return end
+    local ok, info = pcall(function() return Market:GetProductInfo(game.PlaceId) end)
+    if ok and info and info.Name then GameName = info.Name end
+end)
+
+-- โหลดรูป Avatar แบบเข้าคิว (ไม่ให้เกมกระตุก)
+local Avatars = {cache = {}, queue = {}, busy = false}
+function Avatars.request(userId, img)
+    local c = Avatars.cache[userId]
+    if c then
+        img.Image = c
+        return
+    end
+    table.insert(Avatars.queue, {userId, img})
+    if Avatars.busy then return end
+    Avatars.busy = true
+    Spawn(function()
+        while #Avatars.queue > 0 and Alive do
+            local item = table.remove(Avatars.queue, 1)
+            local id, target = item[1], item[2]
+            local url = Avatars.cache[id]
+            if not url then
+                local ok, res = pcall(function()
+                    return Players:GetUserThumbnailAsync(id, Enum.ThumbnailType.HeadShot, Enum.ThumbnailSize.Size100x100)
+                end)
+                if ok and res then
+                    url = res
+                    Avatars.cache[id] = res
+                end
+            end
+            if url and target and target.Parent then target.Image = url end
+        end
+        Avatars.busy = false
+    end)
+end
+
+local SessionStart = os.clock()
+
+--==================== HOME ====================
+local HomeLive = {}
+BuildPage("home", function(page)
+    local hero = CreateCard(page, 1, 100)
+    local hl = New("Frame", {Position = UDim2.fromOffset(0, 18), Size = UDim2.fromOffset(4, 46), BorderSizePixel = 0, BackgroundColor3 = BASE.Text}, hero)
+    Corner(hl, 3)
+    Theme.bind(hl, "BackgroundColor3", "Accent")
+    CreateLabel(hero, {text = "WELCOME TO HYPER X", bold = true, size = 17, pos = UDim2.fromOffset(18, 12), sizeUDim = UDim2.new(1, -30, 0, 22)})
+    CreateLabel(hero, {text = "PREMIUM GAMING INTERFACE", bold = true, size = 10, theme = "AccentLight", pos = UDim2.fromOffset(18, 36), sizeUDim = UDim2.new(1, -30, 0, 14)})
+    CreateLabel(hero, {text = "ศูนย์ควบคุมหน้าตา สำหรับ Delta บน Android", size = 10, muted = true, desc = true, pos = UDim2.fromOffset(18, 54), sizeUDim = UDim2.new(1, -30, 0, 14)})
+    local tag = New("Frame", {Position = UDim2.new(0, 18, 1, -26), Size = UDim2.fromOffset(104, 18), BackgroundColor3 = BASE.Surface2, BorderSizePixel = 0}, hero)
+    Corner(tag, 9)
+    CreateLabel(tag, {text = "V" .. CONFIG.Version .. "  PREMIUM", bold = true, size = 8, theme = "AccentLight", align = Enum.TextXAlignment.Center, sizeUDim = UDim2.fromScale(1, 1)})
+
+    CreateSection(page, 2, "STATUS")
+    local grid = New("Frame", {Size = UDim2.new(1, 0, 0, 108), BackgroundTransparency = 1, LayoutOrder = 3}, page)
+    New("UIGridLayout", {CellSize = UDim2.new(0.5, -4, 0, 50), CellPadding = UDim2.fromOffset(8, 8), SortOrder = Enum.SortOrder.LayoutOrder}, grid)
+    local function mini(order, title)
+        local c = CreateCard(grid, order, 50)
+        CreateLabel(c, {text = title, size = 8, bold = true, muted = true, pos = UDim2.fromOffset(12, 7), sizeUDim = UDim2.new(1, -20, 0, 12)})
+        return CreateLabel(c, {text = "-", size = 15, bold = true, pos = UDim2.fromOffset(12, 21), sizeUDim = UDim2.new(1, -20, 0, 22), truncate = true})
+    end
+    local vUI = mini(1, "UI STATUS")
+    local vTheme = mini(2, "CURRENT THEME")
+    local vVer = mini(3, "VERSION")
+    local vSess = mini(4, "SESSION")
+    vVer.Text = CONFIG.Version
+
+    CreateSection(page, 4, "QUICK ACCESS")
+    local qa = New("Frame", {Size = UDim2.new(1, 0, 0, 72), BackgroundTransparency = 1, LayoutOrder = 5}, page)
+    New("UIGridLayout", {CellSize = UDim2.new(0.5, -4, 0, 32), CellPadding = UDim2.fromOffset(8, 8), SortOrder = Enum.SortOrder.LayoutOrder}, qa)
+    local function quick(order, text, icon, target, ghost)
+        CreateButton(qa, text, function() Spawn(UI.goto, target) end, {order = order, icon = icon, h = 32, style = ghost and "ghost" or "accent", size = UDim2.fromOffset(100, 32)})
+    end
+    quick(1, "Theme Studio", "theme", "theme", false)
+    quick(2, "Player Directory", "players", "players", true)
+    quick(3, "Interface Settings", "settings", "settings", true)
+    quick(4, "Credits", "credits", "credits", false)
+
+    CreateSection(page, 6, "SYSTEM INFORMATION")
+    local sys = CreateCard(page, 7)
+    New("UIPadding", {PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10), PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, 14)}, sys)
+    local sysText = CreateLabel(sys, {text = "", size = 10, wrap = true, auto = true, yalign = Enum.TextYAlignment.Top})
+
+    function HomeLive.update()
+        local sec = math.floor(os.clock() - SessionStart)
+        vUI.Text = Alive and "ACTIVE" or "OFFLINE"
+        vTheme.Text = HexOf(Theme.accent)
+        vSess.Text = string.format("%02d:%02d", math.floor(sec / 60) % 100, sec % 60)
+        local vp = ClampVP()
+        local ping = GetPing()
+        local lines = {
+            "Game: " .. GameName,
+            "Place ID: " .. tostring(game.PlaceId),
+            "Players: " .. #Players:GetPlayers() .. " / " .. Players.MaxPlayers,
+            "FPS: " .. math.floor(FPS + 0.5) .. "   |   Ping: " .. (ping and (ping .. " ms") or "N/A"),
+            "Screen: " .. math.floor(vp.X) .. " x " .. math.floor(vp.Y) .. " (" .. ((vp.X < vp.Y) and "Portrait" or "Landscape") .. ")",
+            "Input: " .. (UIS.TouchEnabled and "Touch " or "") .. (UIS.KeyboardEnabled and "Keyboard " or "") .. (UIS.GamepadEnabled and "Gamepad" or ""),
+            "Executor: " .. CAP.executor,
+            "Save system: " .. (CAP.fs and "File" or "Session only") .. "   |   Clipboard: " .. (CAP.clip and "Yes" or "No"),
+        }
+        sysText.Text = table.concat(lines, "\n")
+    end
+    HomeLive.update()
+end)
+Every(1, function()
+    if PageVisible("home") and HomeLive.update then HomeLive.update() end
+end, "home-live")
+UI.onShow.home = function()
+    if HomeLive.update then HomeLive.update() end
+end
+Theme.watch(function()
+    if HomeLive.update then HomeLive.update() end
+end)
+
+--==================== MOVEMENT ====================
+local function GetHum()
+    local c = Player.Character
+    return c and c:FindFirstChildOfClass("Humanoid")
+end
+
+local Orig = setmetatable({}, {__mode = "k"})
+local function capture(h)
+    if not Orig[h] then Orig[h] = {ws = h.WalkSpeed, jp = h.JumpPower, jh = h.JumpHeight, ujp = h.UseJumpPower} end
+    return Orig[h]
+end
+
+local function restoreJump()
+    local h = GetHum()
+    local o = h and Orig[h]
+    if o then
+        h.UseJumpPower = o.ujp
+        h.JumpPower = o.jp
+        h.JumpHeight = o.jh
+    end
+end
+
+local function restoreSpeed()
+    local h = GetHum()
+    local o = h and Orig[h]
+    if o then h.WalkSpeed = o.ws end
+end
+
+local function jumpTarget(h, val)
+    if h.UseJumpPower then return val end
+    return val * 0.144
+end
+
+local function jumpNow(h)
+    if h.UseJumpPower then return h.JumpPower end
+    return h.JumpHeight
+end
+
+local MV = {jump = 0, speed = 0, appliedJ = false, appliedS = false}
+
+Every(0.15, function(dt)
+    local h = GetHum()
+    if not h then return end
+    capture(h)
+    if State.get("hjOn") then
+        local want = jumpTarget(h, State.get("hjVal"))
+        if math.abs(jumpNow(h) - want) > 0.05 then
+            if MV.appliedJ then MV.jump = MV.jump + dt end
+            if h.UseJumpPower then h.JumpPower = State.get("hjVal") else h.JumpHeight = want end
+        else
+            MV.jump = 0
+        end
+        MV.appliedJ = true
+    else
+        MV.appliedJ, MV.jump = false, 0
+    end
+    if State.get("wsOn") then
+        if math.abs(h.WalkSpeed - State.get("wsVal")) > 0.05 then
+            if MV.appliedS then MV.speed = MV.speed + dt end
+            h.WalkSpeed = State.get("wsVal")
+        else
+            MV.speed = 0
+        end
+        MV.appliedS = true
+    else
+        MV.appliedS, MV.speed = false, 0
+    end
+end, "movement")
+
+State.sub("hjOn", function(v) if not v then restoreJump() end end)
+State.sub("wsOn", function(v) if not v then restoreSpeed() end end)
+
+-- Infinite Jump (ฝั่ง Client เท่านั้น)
+On(UIS.JumpRequest, function()
+    if State.get("ijOn") then
+        local h = GetHum()
+        if h then pcall(function() h:ChangeState(Enum.HumanoidStateType.Jumping) end) end
+    end
+end)
+
+-- Character Visibility (Local Preview)
+local cvApplied = false
+local function applyVis(alpha)
+    local c = Player.Character
+    if not c then return end
+    for _, d in ipairs(c:GetDescendants()) do
+        if d:IsA("BasePart") then pcall(function() d.LocalTransparencyModifier = alpha end) end
+    end
+end
+Every(0.4, function()
+    if State.get("cvOn") then
+        applyVis(State.get("cvVal"))
+        cvApplied = true
+    elseif cvApplied then
+        applyVis(0)
+        cvApplied = false
+    end
+end, "visibility")
+State.sub("cvOn", function(v)
+    if not v then
+        applyVis(0)
+        cvApplied = false
+    end
+end)
+OnUnload(function()
+    applyVis(0)
+    restoreJump()
+    restoreSpeed()
+end)
+
+local MoveLive = {}
+BuildPage("movement", function(page)
+    local n = CreateCard(page, 1)
+    New("UIPadding", {PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10), PaddingLeft = UDim.new(0, 40), PaddingRight = UDim.new(0, 12)}, n)
+    local wi = New("Frame", {Position = UDim2.fromOffset(-30, 0), Size = UDim2.fromOffset(22, 22), BackgroundTransparency = 1}, n)
+    Icons.create(wi, "warning", 18).setColor(BASE.Warn)
+    CreateLabel(n, {text = "ฟังก์ชันนี้ปรับค่าฝั่ง Client เพื่อทดสอบในเกมของคุณเองหรือเกมที่ได้รับอนุญาตเท่านั้น หากเซิร์ฟเวอร์ควบคุมค่าเหล่านี้ ผลอาจไม่เกิดขึ้นหรือถูกรีเซ็ตกลับ และผู้เล่นอื่นอาจไม่เห็นการเปลี่ยนแปลง", size = 10, color = BASE.Warn, wrap = true, auto = true, yalign = Enum.TextYAlignment.Top})
+
+    CreateSection(page, 2, "HIGH JUMP")
+    CreateToggle(page, 3, "High Jump", "ปรับความสูงการกระโดด", "hjOn")
+    CreateSlider(page, 4, "ค่ากระโดด (JumpPower)", 50, 300, 5, "hjVal", function(v) return tostring(math.floor(v)) end, page)
+    local hjc = CreateCard(page, 5, 50)
+    MoveLive.hj = CreateLabel(hjc, {text = "", size = 10, muted = true, pos = UDim2.fromOffset(14, 0), sizeUDim = UDim2.new(1, -120, 1, 0), truncate = true})
+    CreateButton(hjc, "Reset", function()
+        State.set("hjOn", false)
+        State.set("hjVal", 100)
+        CreateNotification("High Jump", "คืนค่ากระโดดเริ่มต้นแล้ว", "success")
+    end, {style = "ghost", icon = "reset", h = 28, size = UDim2.fromOffset(92, 28), anchor = Vector2.new(1, 0.5), pos = UDim2.new(1, -12, 0.5, 0)})
+
+    CreateSection(page, 6, "INFINITE JUMP")
+    CreateToggle(page, 7, "Infinite Jump", "กระโดดซ้ำกลางอากาศ (Client เท่านั้น)", "ijOn")
+    local ijc = CreateCard(page, 8, 36)
+    MoveLive.ij = CreateLabel(ijc, {text = "", size = 10, muted = true, pos = UDim2.fromOffset(14, 0), sizeUDim = UDim2.new(1, -28, 1, 0), truncate = true})
+
+    CreateSection(page, 9, "MOVEMENT CONFIGURATION")
+    CreateToggle(page, 10, "ปรับความเร็วเดิน", "ล็อกค่า WalkSpeed ตามที่ตั้ง", "wsOn")
+    CreateSlider(page, 11, "ความเร็วเดิน (WalkSpeed)", 8, 120, 1, "wsVal", function(v) return tostring(math.floor(v)) end, page)
+    local wsc = CreateCard(page, 12, 50)
+    MoveLive.ws = CreateLabel(wsc, {text = "", size = 10, muted = true, pos = UDim2.fromOffset(14, 0), sizeUDim = UDim2.new(1, -120, 1, 0), truncate = true})
+    CreateButton(wsc, "Reset", function()
+        State.set("wsOn", false)
+        State.set("wsVal", 32)
+        CreateNotification("Movement", "คืนค่าความเร็วเริ่มต้นแล้ว", "success")
+    end, {style = "ghost", icon = "reset", h = 28, size = UDim2.fromOffset(92, 28), anchor = Vector2.new(1, 0.5), pos = UDim2.new(1, -12, 0.5, 0)})
+
+    CreateSection(page, 13, "CHARACTER VISIBILITY")
+    CreateToggle(page, 14, "Local Preview", "ปรับความโปร่งใสตัวละคร (เห็นเฉพาะบนเครื่องคุณ)", "cvOn")
+    CreateSlider(page, 15, "ความโปร่งใส", 0, 1, 0.05, "cvVal", function(v) return math.floor(v * 100 + 0.5) .. "%" end, page)
+    local cvc = CreateCard(page, 16)
+    New("UIPadding", {PaddingTop = UDim.new(0, 9), PaddingBottom = UDim.new(0, 9), PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, 14)}, cvc)
+    CreateLabel(cvc, {text = "Local Preview: เปลี่ยนเฉพาะภาพบนหน้าจอของคุณ ผู้เล่นอื่นจะไม่เห็นการเปลี่ยนแปลง การทำให้ผู้เล่นอื่นเห็นต้องใช้ระบบฝั่งเซิร์ฟเวอร์ที่เจ้าของเกมจัดเตรียมให้", size = 10, muted = true, wrap = true, auto = true, yalign = Enum.TextYAlignment.Top})
+
+    function MoveLive.update()
+        local h = GetHum()
+        if not State.get("hjOn") then
+            MoveLive.hj.Text = "สถานะ: ปิดอยู่"
+        elseif not h then
+            MoveLive.hj.Text = "สถานะ: รอตัวละคร"
+        elseif MV.jump > 1 then
+            MoveLive.hj.Text = "สถานะ: ถูกเกมรีเซ็ตค่ากลับ (Server Authority)"
+        else
+            MoveLive.hj.Text = "สถานะ: ทำงาน  |  ค่าตอนนี้ " .. string.format("%.1f", jumpNow(h))
+        end
+        MoveLive.ij.Text = State.get("ijOn") and "สถานะ: ทำงานอยู่ (กดกระโดดซ้ำกลางอากาศได้)" or "สถานะ: ปิดอยู่"
+        if not State.get("wsOn") then
+            MoveLive.ws.Text = "สถานะ: ปิดอยู่"
+        elseif not h then
+            MoveLive.ws.Text = "สถานะ: รอตัวละคร"
+        elseif MV.speed > 1 then
+            MoveLive.ws.Text = "สถานะ: ถูกเกมรีเซ็ตค่ากลับ (Server Authority)"
+        else
+            MoveLive.ws.Text = "สถานะ: ทำงาน  |  ค่าตอนนี้ " .. string.format("%.1f", h.WalkSpeed)
+        end
+    end
+    MoveLive.update()
+end)
+Every(0.5, function()
+    if PageVisible("movement") and MoveLive.update then MoveLive.update() end
+end, "move-live")
+UI.onShow.movement = function()
+    if MoveLive.update then MoveLive.update() end
+end
+
+--==================== PLAYERS ====================
+local function Lev(a, b)
+    local la, lb = #a, #b
+    if la == 0 then return lb end
+    if lb == 0 then return la end
+    local prev = {}
+    for j = 0, lb do prev[j] = j end
+    for i = 1, la do
+        local cur = {[0] = i}
+        for j = 1, lb do
+            local cost = (a:byte(i) == b:byte(j)) and 0 or 1
+            cur[j] = math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + cost)
+        end
+        prev = cur
+    end
+    return prev[lb]
+end
+
+-- 0-100 : ชื่อบัญชี / ชื่อที่แสดง / User ID / คำบางส่วน / สะกดใกล้เคียง
+local function SearchScore(p, q)
+    local best = 0
+    local fields = {p.Name:lower(), p.DisplayName:lower(), tostring(p.UserId)}
+    for i, f in ipairs(fields) do
+        local s = 0
+        if f == q then
+            s = 100
+        elseif f:sub(1, #q) == q then
+            s = 92 - math.min(10, #f - #q) * 0.5
+        elseif f:find(q, 1, true) then
+            s = 78
+        else
+            local pos, ok = 1, true
+            for c in q:gmatch(".") do
+                local found = f:find(c, pos, true)
+                if not found then
+                    ok = false
+                    break
+                end
+                pos = found + 1
+            end
+            if ok and #q >= 2 then s = 62 end
+            if s == 0 and i <= 2 then
+                local d = math.min(Lev(f, q), Lev(f:sub(1, #q), q))
+                local sim = 1 - d / math.max(#q, 1)
+                if d <= 2 and sim >= 0.5 then s = 35 + sim * 20 end
+            end
+        end
+        if i == 3 and s < 100 and not f:find(q, 1, true) then s = 0 end
+        best = math.max(best, s)
+    end
+    return best
+end
+
+local PL = {query = "", selected = nil, rows = {}}
+BuildPage("players", function(page)
+    local sb = CreateSearchBar(page, 1, "Search username / display name / ID", function(t)
+        PL.query = t
+        PL.refresh()
+    end)
+    local bar = New("Frame", {Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1, LayoutOrder = 2}, page)
+    PL.count = CreateLabel(bar, {text = "Players: 0", bold = true, size = 11, theme = "AccentLight", sizeUDim = UDim2.new(1, -110, 1, 0)})
+    CreateButton(bar, "Refresh", function()
+        PL.sync()
+        CreateNotification("Player Directory", "รีเฟรชรายชื่อแล้ว (" .. #Players:GetPlayers() .. " คน)", "info")
+    end, {icon = "reset", h = 28, size = UDim2.fromOffset(100, 28), anchor = Vector2.new(1, 0.5), pos = UDim2.new(1, 0, 0.5, 0)})
+
+    local list = New("Frame", {Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1, LayoutOrder = 3}, page)
+    New("UIListLayout", {Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder}, list)
+    PL.empty = CreateLabel(page, {text = "ไม่พบผู้เล่นที่ตรงกับคำค้นหา", size = 11, muted = true, align = Enum.TextXAlignment.Center, order = 4, sizeUDim = UDim2.new(1, 0, 0, 30)})
+    PL.empty.Visible = false
+
+    -- การ์ดข้อมูลผู้เล่นที่เลือก
+    local info = CreateCard(page, 5, 156)
+    PL.infoCard = info
+    local av = New("ImageLabel", {Position = UDim2.fromOffset(14, 14), Size = UDim2.fromOffset(52, 52), BackgroundColor3 = BASE.Surface2, ScaleType = Enum.ScaleType.Crop, BorderSizePixel = 0}, info)
+    Corner(av, 52)
+    local avs = StrokeOf(av, BASE.Border, 2, 0)
+    Theme.bind(avs, "Color", "Accent")
+    PL.infoAv = av
+    PL.infoName = CreateLabel(info, {text = "ยังไม่ได้เลือกผู้เล่น", bold = true, size = 13, pos = UDim2.fromOffset(76, 14), sizeUDim = UDim2.new(1, -90, 0, 18), truncate = true})
+    PL.infoUser = CreateLabel(info, {text = "แตะที่รายชื่อเพื่อดูข้อมูล", size = 10, muted = true, pos = UDim2.fromOffset(76, 33), sizeUDim = UDim2.new(1, -90, 0, 14), truncate = true})
+    PL.infoMeta = CreateLabel(info, {text = "", size = 10, wrap = true, yalign = Enum.TextYAlignment.Top, pos = UDim2.fromOffset(76, 50), sizeUDim = UDim2.new(1, -90, 0, 30)})
+    local bw = New("Frame", {Position = UDim2.new(0, 12, 1, -66), Size = UDim2.new(1, -24, 0, 56), BackgroundTransparency = 1}, info)
+    New("UIGridLayout", {CellSize = UDim2.new(0.5, -4, 0, 26), CellPadding = UDim2.fromOffset(8, 4), SortOrder = Enum.SortOrder.LayoutOrder}, bw)
+    CreateButton(bw, "Copy Username", function()
+        if PL.selected then Copy(PL.selected.Name, "Username") end
+    end, {order = 1, icon = "copy", h = 26, style = "ghost", size = UDim2.fromOffset(100, 26)})
+    CreateButton(bw, "Copy User ID", function()
+        if PL.selected then Copy(tostring(PL.selected.UserId), "User ID") end
+    end, {order = 2, icon = "copy", h = 26, style = "ghost", size = UDim2.fromOffset(100, 26)})
+    local tp = CreateButton(page, "Teleport to Player  -  Requires Authorized Game Support", function() end, {
+        order = 6, icon = "lock", h = 34, style = "ghost", size = UDim2.new(1, 0, 0, 34), textSize = 10,
+        onDisabled = function()
+            CreateNotification("Teleport", "ต้องมีระบบอนุญาตจากเกม (Requires Authorized Game Support) จึงปิดใช้งานไว้", "warn")
+        end,
+    })
+    tp.setEnabled(false)
+
+    local function makeRow(p)
+        local f = New("TextButton", {Size = UDim2.new(1, 0, 0, 52), BackgroundColor3 = BASE.Surface, Text = "", AutoButtonColor = false, BorderSizePixel = 0}, list)
+        Corner(f, 14)
+        local st = StrokeOf(f, BASE.Border, 1, 0)
+        local pic = New("ImageLabel", {Position = UDim2.fromOffset(9, 9), Size = UDim2.fromOffset(34, 34), BackgroundColor3 = BASE.Surface2, ScaleType = Enum.ScaleType.Crop, BorderSizePixel = 0}, f)
+        Corner(pic, 34)
+        Avatars.request(p.UserId, pic)
+        CreateLabel(f, {text = p.DisplayName, bold = true, size = 12, truncate = true, pos = UDim2.fromOffset(52, 8), sizeUDim = UDim2.new(1, -108, 0, 17)})
+        CreateLabel(f, {text = "@" .. p.Name, size = 10, muted = true, truncate = true, pos = UDim2.fromOffset(52, 27), sizeUDim = UDim2.new(1, -108, 0, 15)})
+        local cp = New("TextButton", {AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0), Size = UDim2.fromOffset(30, 30), BackgroundColor3 = BASE.Surface2, Text = "", AutoButtonColor = false, BorderSizePixel = 0}, f)
+        Corner(cp, 15)
+        Icons.create(cp, "copy", 14).setColor(BASE.Text)
+        On(cp.Activated, Safe("row-copy", function()
+            UI.click()
+            Copy(p.Name, "Username")
+        end))
+        On(f.Activated, Safe("row-select", function()
+            UI.click()
+            PL.select(p)
+        end))
+        return {frame = f, stroke = st, p = p}
+    end
+
+    function PL.select(p)
+        PL.selected = p
+        for pp, r in pairs(PL.rows) do
+            r.stroke.Color = (pp == p) and Theme.cols.Accent or BASE.Border
+        end
+        PL.updateInfo()
+    end
+
+    function PL.updateInfo()
+        local p = PL.selected
+        if not p or p.Parent ~= Players then
+            PL.infoName.Text = "ยังไม่ได้เลือกผู้เล่น"
+            PL.infoUser.Text = "แตะที่รายชื่อเพื่อดูข้อมูล"
+            PL.infoMeta.Text = ""
+            PL.infoAv.Image = ""
+            return
+        end
+        PL.infoName.Text = p.DisplayName
+        PL.infoUser.Text = "@" .. p.Name .. "  |  ID " .. p.UserId
+        Avatars.request(p.UserId, PL.infoAv)
+        local team = p.Team and p.Team.Name or "No team"
+        local hum = p.Character and p.Character:FindFirstChildOfClass("Humanoid")
+        local hp = hum and (math.floor(hum.Health + 0.5) .. "/" .. math.floor(hum.MaxHealth + 0.5)) or "-"
+        local dist = "-"
+        local myc, oc = Player.Character, p.Character
+        local a = myc and myc:FindFirstChild("HumanoidRootPart")
+        local b = oc and oc:FindFirstChild("HumanoidRootPart")
+        if a and b then dist = math.floor((a.Position - b.Position).Magnitude + 0.5) .. " studs" end
+        PL.infoMeta.Text = "Team: " .. team .. "   Health: " .. hp .. "\nAccount age: " .. p.AccountAge .. " days   Distance: " .. dist
+    end
+
+    function PL.refresh()
+        local q = trim(PL.query):lower()
+        local arr = {}
+        for p, r in pairs(PL.rows) do
+            local s = (q == "") and 100 or SearchScore(p, q)
+            table.insert(arr, {p = p, r = r, s = s})
+        end
+        table.sort(arr, function(x, y)
+            if q ~= "" and x.s ~= y.s then return x.s > y.s end
+            return x.p.Name:lower() < y.p.Name:lower()
+        end)
+        local shown = 0
+        for i, it in ipairs(arr) do
+            local vis = it.s >= 35
+            it.r.frame.Visible = vis
+            it.r.frame.LayoutOrder = i
+            if vis then shown = shown + 1 end
+        end
+        PL.count.Text = "Players: " .. shown .. " / " .. #arr
+        PL.empty.Visible = (shown == 0)
+    end
+
+    function PL.sync()
+        local present = {}
+        for _, p in ipairs(Players:GetPlayers()) do
+            present[p] = true
+            if not PL.rows[p] then PL.rows[p] = makeRow(p) end
+        end
+        for p, r in pairs(PL.rows) do
+            if not present[p] then
+                r.frame:Destroy()
+                PL.rows[p] = nil
+                if PL.selected == p then
+                    PL.selected = nil
+                    PL.updateInfo()
+                end
+            end
+        end
+        PL.refresh()
+    end
+
+    PL.sync()
+    On(Players.PlayerAdded, Safe("pl-add", function() PL.sync() end))
+    On(Players.PlayerRemoving, Safe("pl-rem", function(p)
+        task.defer(function()
+            if Alive then PL.sync() end
+        end)
+    end))
+end)
+Every(1, function()
+    if PageVisible("players") and PL.updateInfo then PL.updateInfo() end
+end, "pl-live")
+UI.onShow.players = function()
+    if PL.sync then PL.sync() end
+end
+
+--==================== VISUAL ====================
+BuildPage("visual", function(page)
+    local pct = function(v) return math.floor(v * 100 + 0.5) .. "%" end
+    CreateSection(page, 1, "INTERFACE")
+    CreateSlider(page, 2, "UI Scale", 0.7, 1.2, 0.05, "scale", pct, page)
+    CreateSlider(page, 3, "UI Transparency", 0, 0.6, 0.05, "opacity", pct, page)
+    CreateSlider(page, 4, "Interface Contrast", 0, 1, 0.05, "contrast", pct, page)
+    CreateSection(page, 5, "EFFECTS")
+    CreateToggle(page, 6, "Animation", "เปิด/ปิดแอนิเมชันทั้งหมด", "anim")
+    CreateToggle(page, 7, "Visual Effects", "เส้นเฉียง ขอบเรืองแสง และรายละเอียดมุม", "effects")
+    CreateToggle(page, 8, "Compact Mode", "ย่อขนาดและซ่อนคำอธิบายรอง", "compact")
+end)
+
+--==================================================
+-- PART 5/5 : THEME STUDIO / SETTINGS / CREDITS / INIT / UNLOAD
+--==================================================
+
+--==================== THEME STUDIO ====================
+local TS = {}
+local PRESETS = {
+    {"Crimson Red", "DC143C"}, {"Blood Red", "8A0303"}, {"Neon Red", "FF1744"}, {"Orange", "FF8A00"}, {"Yellow", "FFD60A"},
+    {"Lime", "A3E635"}, {"Green", "22C55E"}, {"Cyan", "06B6D4"}, {"Sky Blue", "38BDF8"}, {"Deep Blue", "1D4ED8"},
+    {"Purple", "8B5CF6"}, {"Magenta", "D946EF"}, {"Pink", "EC4899"}, {"White", "F4F4F5"}, {"Gold", "F5B301"},
+}
+
+local function curHSV() return State.get("accentH"), State.get("accentS"), State.get("accentV") end
+
+local function setHSV(h, s, v)
+    State.set("accentH", h)
+    State.set("accentS", s)
+    State.set("accentV", v)
+    Theme.request()
+end
+
+local function hexToHSV(hex)
+    local r = tonumber(hex:sub(1, 2), 16) or 255
+    local g = tonumber(hex:sub(3, 4), 16) or 255
+    local b = tonumber(hex:sub(5, 6), 16) or 255
+    return Color3.fromRGB(r, g, b):ToHSV()
+end
+
+local function saveTheme()
+    local h, s, v = curHSV()
+    State.savedAccent = {h, s, v}
+    local ok = State.save()
+    if CAP.fs and ok then
+        CreateNotification("Theme Studio", "บันทึกธีมลงไฟล์แล้ว", "success")
+    else
+        CreateNotification("Theme Studio", "บันทึกชั่วคราวในเซสชัน (เครื่องนี้ไม่รองรับไฟล์)", "warn")
+    end
+    TS.update()
+end
+
+BuildPage("theme", function(page)
+    local hdr = CreateCard(page, 1, 56)
+    CreateLabel(hdr, {text = "THEME STUDIO", bold = true, size = 16, pos = UDim2.fromOffset(16, 8), sizeUDim = UDim2.new(1, -32, 0, 22)})
+    CreateLabel(hdr, {text = "CUSTOMIZE YOUR EXPERIENCE", bold = true, size = 9, theme = "AccentLight", pos = UDim2.fromOffset(16, 31), sizeUDim = UDim2.new(1, -32, 0, 14)})
+
+    -- วงล้อสี (สร้างครั้งเดียว ไม่สร้างใหม่ตอนเลือกสี)
+    local contentW = (Layout.portrait and (Layout.w - 20) or (Layout.w - 20 - (Layout.navT or 62) - 8)) - 24
+    local D = math.floor(math.clamp(contentW - 40, 120, 176))
+    local wc = CreateCard(page, 2, D + 28)
+    local wheel = New("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(D, D), BackgroundTransparency = 1}, wc)
+    local R = D / 2
+    local T = math.floor(D * 0.17)
+    local Rm = R - T / 2
+    local N = 72
+    for i = 0, N - 1 do
+        local ang = (i + 0.5) / N * 2 * math.pi
+        New("Frame", {
+            AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromOffset(R + math.cos(ang) * Rm, R + math.sin(ang) * Rm),
+            Size = UDim2.fromOffset(T + 1, math.ceil(2 * math.pi * Rm / N) + 2), Rotation = math.deg(ang),
+            BackgroundColor3 = Color3.fromHSV((i + 0.5) / N, 1, 1), BorderSizePixel = 0,
+        }, wheel)
+    end
+    local center = New("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(math.floor(D * 0.5), math.floor(D * 0.5)), BackgroundColor3 = Theme.accent, BorderSizePixel = 0}, wheel)
+    Corner(center, D)
+    StrokeOf(center, BASE.Text, 2, 0.2)
+    local knob = New("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Size = UDim2.fromOffset(20, 20), BackgroundColor3 = Theme.accent, BorderSizePixel = 0, ZIndex = 5}, wheel)
+    Corner(knob, 20)
+    StrokeOf(knob, BASE.Text, 3, 0)
+    local hit = New("TextButton", {Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "", ZIndex = 6}, wheel)
+
+    local function wheelCenter() return wheel.AbsolutePosition + wheel.AbsoluteSize / 2 end
+    local function wheelFrom(i)
+        local c = wheelCenter()
+        local ang = math.atan2(i.Position.Y - c.Y, i.Position.X - c.X)
+        if ang < 0 then ang = ang + 2 * math.pi end
+        local _, s, v = curHSV()
+        setHSV(ang / (2 * math.pi), s, v)
+    end
+    On(hit.InputBegan, function(i)
+        if not isPress(i) then return end
+        local c = wheelCenter()
+        local dx, dy = i.Position.X - c.X, i.Position.Y - c.Y
+        local d = math.sqrt(dx * dx + dy * dy)
+        local sc = math.max(wheel.AbsoluteSize.X, 1) / D
+        if d < R * sc * 0.45 or d > R * sc * 1.3 then return end
+        Drag.begin(i, wheelFrom, function() Theme.apply() end, page)
+    end)
+
+    -- แถบ Saturation / Brightness
+    local function makeBar(order, title, which)
+        local c = CreateCard(page, order, 56)
+        CreateLabel(c, {text = title, bold = true, size = 11, pos = UDim2.fromOffset(14, 6), sizeUDim = UDim2.new(1, -100, 0, 16)})
+        local val = CreateLabel(c, {bold = true, size = 11, theme = "AccentLight", align = Enum.TextXAlignment.Right, anchor = Vector2.new(1, 0), pos = UDim2.new(1, -14, 0, 6), sizeUDim = UDim2.fromOffset(80, 16)})
+        local bar = New("Frame", {Position = UDim2.new(0, 14, 0, 30), Size = UDim2.new(1, -28, 0, 18), BackgroundColor3 = BASE.Text, BorderSizePixel = 0}, c)
+        Corner(bar, 9)
+        local grad = New("UIGradient", {}, bar)
+        local k = New("Frame", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(22, 22), BackgroundColor3 = BASE.Text, BorderSizePixel = 0, ZIndex = 5}, bar)
+        Corner(k, 22)
+        StrokeOf(k, BASE.BG, 2, 0)
+        local bh = New("TextButton", {Position = UDim2.new(0, 0, 0, -6), Size = UDim2.new(1, 0, 1, 12), BackgroundTransparency = 1, Text = "", ZIndex = 6}, bar)
+        local function from(i)
+            local a = math.clamp((i.Position.X - bar.AbsolutePosition.X) / math.max(bar.AbsoluteSize.X, 1), 0, 1)
+            local h, s, v = curHSV()
+            if which == "s" then setHSV(h, a, v) else setHSV(h, s, a) end
+        end
+        On(bh.InputBegan, function(i)
+            if isPress(i) then Drag.begin(i, from, function() Theme.apply() end, page) end
+        end)
+        return {grad = grad, knob = k, val = val}
+    end
+    local satBar = makeBar(3, "Saturation", "s")
+    local valBar = makeBar(4, "Brightness", "v")
+
+    -- Color Information
+    local ic = CreateCard(page, 5, 88)
+    CreateLabel(ic, {text = "COLOR INFORMATION", bold = true, size = 9, muted = true, pos = UDim2.fromOffset(14, 7), sizeUDim = UDim2.new(1, -28, 0, 12)})
+    local oldSw = New("Frame", {Position = UDim2.fromOffset(14, 26), Size = UDim2.fromOffset(44, 44), BackgroundColor3 = Theme.accent, BorderSizePixel = 0}, ic)
+    Corner(oldSw, 12)
+    StrokeOf(oldSw, BASE.Border, 1, 0)
+    local newSw = New("Frame", {Position = UDim2.fromOffset(64, 26), Size = UDim2.fromOffset(44, 44), BackgroundColor3 = Theme.accent, BorderSizePixel = 0}, ic)
+    Corner(newSw, 12)
+    StrokeOf(newSw, BASE.Border, 1, 0)
+    CreateLabel(ic, {text = "สีเดิม", size = 8, muted = true, align = Enum.TextXAlignment.Center, pos = UDim2.fromOffset(14, 71), sizeUDim = UDim2.fromOffset(44, 12)})
+    CreateLabel(ic, {text = "สีใหม่", size = 8, muted = true, align = Enum.TextXAlignment.Center, pos = UDim2.fromOffset(64, 71), sizeUDim = UDim2.fromOffset(44, 12)})
+    local rgbL = CreateLabel(ic, {bold = true, size = 11, pos = UDim2.fromOffset(122, 28), sizeUDim = UDim2.new(1, -134, 0, 18), truncate = true})
+    local hexL = CreateLabel(ic, {bold = true, size = 11, theme = "AccentLight", pos = UDim2.fromOffset(122, 50), sizeUDim = UDim2.new(1, -134, 0, 18), truncate = true})
+
+    -- Preset
+    CreateSection(page, 6, "COLOR PRESETS")
+    local pc = CreateCard(page, 7, 168)
+    local pg = New("Frame", {Position = UDim2.fromOffset(8, 8), Size = UDim2.new(1, -16, 1, -16), BackgroundTransparency = 1}, pc)
+    New("UIGridLayout", {CellSize = UDim2.new(0.2, -6, 0, 46), CellPadding = UDim2.fromOffset(6, 6), SortOrder = Enum.SortOrder.LayoutOrder}, pg)
+    for i, p in ipairs(PRESETS) do
+        local cell = New("TextButton", {BackgroundTransparency = 1, Text = "", AutoButtonColor = false, LayoutOrder = i, BorderSizePixel = 0}, pg)
+        local sw = New("Frame", {AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 2), Size = UDim2.fromOffset(28, 28), BackgroundColor3 = Color3.fromHSV(hexToHSV(p[2])), BorderSizePixel = 0}, cell)
+        Corner(sw, 28)
+        StrokeOf(sw, BASE.Border, 1.5, 0)
+        CreateLabel(cell, {text = p[1], size = 7, muted = true, align = Enum.TextXAlignment.Center, truncate = true, anchor = Vector2.new(0.5, 1), pos = UDim2.new(0.5, 0, 1, 0), sizeUDim = UDim2.new(1, 0, 0, 12)})
+        local sc = New("UIScale", {Scale = 1}, cell)
+        On(cell.InputBegan, function(inp) if isPress(inp) then Anim.t(sc, 0.08, {Scale = 0.9}) end end)
+        On(cell.InputEnded, function(inp) if isPress(inp) then Anim.t(sc, 0.18, {Scale = 1}, Enum.EasingStyle.Back) end end)
+        On(cell.Activated, Safe("preset", function()
+            UI.click()
+            local h, s, v = hexToHSV(p[2])
+            setHSV(h, s, v)
+            Theme.apply()
+        end))
+    end
+
+    -- Save / Reset / Restore
+    local act = New("Frame", {Size = UDim2.new(1, 0, 0, 36), BackgroundTransparency = 1, LayoutOrder = 8}, page)
+    New("UIGridLayout", {CellSize = UDim2.new(1 / 3, -6, 0, 34), CellPadding = UDim2.fromOffset(8, 0), SortOrder = Enum.SortOrder.LayoutOrder}, act)
+    CreateButton(act, "Save Theme", saveTheme, {order = 1, icon = "check", h = 34, textSize = 9, size = UDim2.fromOffset(90, 34)})
+    CreateButton(act, "Reset Theme", function()
+        local sv = State.savedAccent
+        setHSV(sv[1], sv[2], sv[3])
+        Theme.apply()
+        CreateNotification("Theme Studio", "ย้อนกลับเป็นธีมที่บันทึกล่าสุด", "info")
+    end, {order = 2, icon = "reset", h = 34, style = "ghost", textSize = 9, size = UDim2.fromOffset(90, 34)})
+    CreateButton(act, "Restore Default", function()
+        setHSV(DEFAULTS.accentH, DEFAULTS.accentS, DEFAULTS.accentV)
+        Theme.apply()
+        CreateNotification("Theme Studio", "คืนค่าสีเริ่มต้นแล้ว", "info")
+    end, {order = 3, icon = "reset", h = 34, style = "ghost", textSize = 9, size = UDim2.fromOffset(90, 34)})
+
+    function TS.update()
+        local h, s, v = curHSV()
+        local col = Color3.fromHSV(h, s, v)
+        local ang = h * 2 * math.pi
+        knob.Position = UDim2.fromOffset(R + math.cos(ang) * Rm, R + math.sin(ang) * Rm)
+        knob.BackgroundColor3 = col
+        center.BackgroundColor3 = col
+        satBar.grad.Color = ColorSequence.new(Color3.fromHSV(h, 0, v), Color3.fromHSV(h, 1, v))
+        valBar.grad.Color = ColorSequence.new(Color3.fromHSV(h, s, 0), Color3.fromHSV(h, s, 1))
+        satBar.knob.Position = UDim2.fromScale(s, 0.5)
+        valBar.knob.Position = UDim2.fromScale(v, 0.5)
+        satBar.val.Text = math.floor(s * 100 + 0.5) .. "%"
+        valBar.val.Text = math.floor(v * 100 + 0.5) .. "%"
+        newSw.BackgroundColor3 = col
+        local sv = State.savedAccent
+        oldSw.BackgroundColor3 = Color3.fromHSV(sv[1], sv[2], sv[3])
+        rgbL.Text = "RGB  " .. math.floor(col.R * 255 + 0.5) .. ", " .. math.floor(col.G * 255 + 0.5) .. ", " .. math.floor(col.B * 255 + 0.5)
+        hexL.Text = "HEX  " .. HexOf(col)
+    end
+    TS.update()
+end)
+State.sub("accentH", function() if TS.update then TS.update() end end)
+State.sub("accentS", function() if TS.update then TS.update() end end)
+State.sub("accentV", function() if TS.update then TS.update() end end)
+UI.onShow.theme = function()
+    if TS.update then TS.update() end
+end
+
+--==================== UNLOAD ====================
+local function Unload()
+    if not Alive then return end
+    Alive = false
+    pcall(function() State.save() end)
+    for _, fn in ipairs(Cleanup.fns) do pcall(fn) end
+    for _, c in ipairs(Cleanup.conns) do pcall(function() c:Disconnect() end) end
+    for tw in pairs(Cleanup.tweens) do pcall(function() tw:Cancel() end) end
+    if Gui then pcall(function() Gui:Destroy() end) end
+    ENV.HYPERX_UNLOAD = nil
+    local me = coroutine.running()
+    for th in pairs(Cleanup.threads) do
+        if th ~= me then pcall(function()
+            if task.cancel then task.cancel(th) end
+        end) end
+    end
+    Cleanup.conns, Cleanup.fns, Tickers = {}, {}, {}
+end
+ENV.HYPERX_UNLOAD = Unload
+
+--==================== SETTINGS ====================
+BuildPage("settings", function(page)
+    local pct = function(v) return math.floor(v * 100 + 0.5) .. "%" end
+    CreateSection(page, 1, "INTERFACE")
+    CreateSlider(page, 2, "UI Scale", 0.7, 1.2, 0.05, "scale", pct, page)
+    CreateSlider(page, 3, "Animation Speed", 0.5, 2, 0.1, "animSpeed", function(v) return string.format("%.1fx", v) end, page)
+    CreateSlider(page, 4, "Transparency", 0, 0.6, 0.05, "opacity", pct, page)
+    CreateToggle(page, 5, "Sound Effects", "เสียงคลิกปุ่ม", "sound")
+    CreateToggle(page, 6, "Compact Mode", "ย่อขนาดและซ่อนคำอธิบายรอง", "compact")
+
+    CreateSection(page, 7, "RUNTIME")
+    local rc = CreateCard(page, 8)
+    New("UIPadding", {PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10), PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, 14)}, rc)
+    CreateLabel(rc, {
+        text = "Executor: " .. CAP.executor .. "\nบันทึกไฟล์: " .. (CAP.fs and "รองรับ" or "ไม่รองรับ (ใช้ค่าชั่วคราวในเซสชัน)") .. "\nClipboard: " .. (CAP.clip and "รองรับ" or "ไม่รองรับ"),
+        size = 10, muted = true, wrap = true, auto = true, yalign = Enum.TextYAlignment.Top,
+    })
+
+    CreateSection(page, 9, "MANAGE")
+    local mc = CreateCard(page, 10, 56)
+    CreateButton(mc, "Reset Interface", function()
+        UI.confirm("Reset Interface", "คืนค่าการตั้งค่าหน้าตา (ขนาด ความโปร่งใส แอนิเมชัน เสียง) เป็นค่าเริ่มต้น?", function()
+            for _, k in ipairs({"scale", "opacity", "anim", "animSpeed", "sound", "compact", "effects", "contrast"}) do
+                State.set(k, DEFAULTS[k])
+            end
+            CreateNotification("Settings", "คืนค่าหน้าตาเริ่มต้นแล้ว", "success")
+        end)
+    end, {style = "ghost", icon = "reset", h = 32, size = UDim2.new(0.5, -18, 0, 32), pos = UDim2.fromOffset(12, 12)})
+    CreateButton(mc, "Unload UI", function()
+        UI.confirm("Unload UI", "ปิดและลบ HYPER X ออกจากหน้าจอทั้งหมด (รันสคริปต์ใหม่ได้ภายหลัง)?", function()
+            Spawn(Unload)
+        end)
+    end, {style = "danger", icon = "close", h = 32, size = UDim2.new(0.5, -18, 0, 32), anchor = Vector2.new(1, 0), pos = UDim2.new(1, -12, 0, 12)})
+end)
+
+--==================== CREDITS ====================
+local CR = {}
+BuildPage("credits", function(page)
+    local c = CreateCard(page, 1, 166)
+    local ring = New("Frame", {AnchorPoint = Vector2.new(0.5, 0), Position = UDim2.new(0.5, 0, 0, 14), Size = UDim2.fromOffset(76, 76), BackgroundColor3 = BASE.Surface2, BorderSizePixel = 0}, c)
+    Corner(ring, 76)
+    local rs = StrokeOf(ring, BASE.Border, 2.5, 0)
+    Theme.bind(rs, "Color", "Accent")
+    CR.scale = New("UIScale", {Scale = 1}, ring)
+    local av = New("ImageLabel", {AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.new(1, -8, 1, -8), BackgroundColor3 = BASE.BG, ScaleType = Enum.ScaleType.Crop, BorderSizePixel = 0}, ring)
+    Corner(av, 76)
+    CreateLabel(c, {text = CONFIG.Developer, bold = true, size = 17, align = Enum.TextXAlignment.Center, pos = UDim2.fromOffset(0, 96), sizeUDim = UDim2.new(1, 0, 0, 22)})
+    CreateLabel(c, {text = "HYPER X DEVELOPER", bold = true, size = 9, theme = "AccentLight", align = Enum.TextXAlignment.Center, pos = UDim2.fromOffset(0, 120), sizeUDim = UDim2.new(1, 0, 0, 14)})
+    CreateLabel(c, {text = "Version " .. CONFIG.Version .. "   |   " .. CONFIG.Edition, size = 10, muted = true, align = Enum.TextXAlignment.Center, pos = UDim2.fromOffset(0, 138), sizeUDim = UDim2.new(1, 0, 0, 14)})
+
+    Spawn(function()
+        local ok, id = pcall(function() return Players:GetUserIdFromNameAsync(CONFIG.Developer) end)
+        if ok and id and Alive then Avatars.request(id, av) end
+    end)
+
+    CreateSection(page, 2, "ABOUT")
+    local d = CreateCard(page, 3)
+    New("UIPadding", {PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10), PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, 14)}, d)
+    CreateLabel(d, {text = "HYPER X คือ Premium Gaming Interface ที่ออกแบบสำหรับ Roblox บน Delta (Android) เน้นหน้าตาสวย ใช้งานง่ายบนหน้าจอสัมผัส ปรับสีได้อิสระ และปิดหรือรันซ้ำได้โดยไม่ซ้อนกัน", size = 11, wrap = true, auto = true, yalign = Enum.TextYAlignment.Top})
+
+    CreateSection(page, 4, "THANK YOU")
+    local t = CreateCard(page, 5)
+    New("UIPadding", {PaddingTop = UDim.new(0, 10), PaddingBottom = UDim.new(0, 10), PaddingLeft = UDim.new(0, 14), PaddingRight = UDim.new(0, 14)}, t)
+    CreateLabel(t, {text = "ขอบคุณที่เลือกใช้งาน HYPER X ทุกความเห็นและข้อเสนอแนะช่วยให้ระบบดีขึ้นเรื่อยๆ ขอให้สนุกกับการเล่นครับ", size = 11, wrap = true, auto = true, yalign = Enum.TextYAlignment.Top})
+
+    local dc = CreateCard(page, 6, 56)
+    CreateLabel(dc, {text = "Discord / แจ้งปัญหา", bold = true, size = 12, pos = UDim.fromOffset and UDim2.fromOffset(14, 8) or UDim2.fromOffset(14, 8), sizeUDim = UDim2.new(1, -130, 0, 17)})
+    CreateLabel(dc, {text = CONFIG.Discord, size = 9, theme = "AccentLight", truncate = true, pos = UDim2.fromOffset(14, 28), sizeUDim = UDim2.new(1, -130, 0, 16)})
+    CreateButton(dc, "Copy", function() Copy(CONFIG.Discord, "ลิงก์ Discord") end, {icon = "copy", h = 30, size = UDim2.fromOffset(96, 30), anchor = Vector2.new(1, 0.5), pos = UDim2.new(1, -12, 0.5, 0)})
+end)
+Spawn(function()
+    while Alive do
+        if PageVisible("credits") and CR.scale then
+            Anim.t(CR.scale, 1.1, {Scale = 1.06}, Enum.EasingStyle.Sine)
+            task.wait(1.15)
+            Anim.t(CR.scale, 1.1, {Scale = 1}, Enum.EasingStyle.Sine)
+        end
+        task.wait(1.15)
+    end
+end)
+UI.onShow.credits = function()
+    if CR.scale then
+        CR.scale.Scale = 0.85
+        Anim.t(CR.scale, 0.35, {Scale = 1}, Enum.EasingStyle.Back)
+    end
+end
+
+--==================== INIT ====================
+Theme.apply()
+Pages.home.Visible = true
+if State.get("compact") then
+    for l in pairs(UI.descs) do
+        if l.Parent then l.Visible = false end
+    end
+end
+paintNav(false)
+Layout.apply(false)
+
+Spawn(function()
+    task.wait(0.15)
+    UI.setOpen(true)
+    CreateNotification("HYPER X", "Premium V" .. CONFIG.Version .. " พร้อมใช้งาน", "success")
+end)
+
+print("==============================================")
+print(" HYPER X PREMIUM GAMING INTERFACE V" .. CONFIG.Version)
+print(" Developer: " .. CONFIG.Developer)
+print(" Executor: " .. CAP.executor .. " | File: " .. tostring(CAP.fs) .. " | Clipboard: " .. tostring(CAP.clip))
+print("==============================================")
